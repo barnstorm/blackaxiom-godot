@@ -1,0 +1,14 @@
+[package]
+name = "blackaxiom-godot"
+version = "0.1.0"
+edition = "2021"
+description = "In-process Godot 4.7 GDExtension host binding for BlackAxiom Settlement (NEXUS + EDICT + ORACLE + ANIMUS + OMEN)"
+
+[lib]
+name = "blackaxiom_godot"
+crate-type = ["cdylib"]
+
+[dependencies]
+godot = { version = "0.5.6", features = ["api-4-7"] }
+blackaxiom-nexus = { path = "../blackaxiom-nexus" }
+blackaxiom-settlement = { path = "../blackaxiom-settlement" }
