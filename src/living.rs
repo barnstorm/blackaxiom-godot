@@ -211,6 +211,105 @@ impl BlackAxiomLiving {
         }
     }
 
+    /// As `report_outcome`, with what the game measured while carrying the action out (`{name: whole number}`:
+    /// time taken, resources used, harm done). The measures go into the outcome telemetry.
+    #[func]
+    fn report_outcome_measured(&mut self, id: GString, ok: bool, code: GString, measures: VarDictionary) -> Variant {
+        let l = living!(self);
+        let measures = match to_value(&measures.to_variant()) {
+            Ok(m) => m,
+            Err(m) => return err("INVALID_SCHEMA", &m),
+        };
+        match l.report_outcome_measured(&id.to_string(), ok, &code.to_string(), measures) {
+            Ok(()) => to_variant(&Value::map([("ok", true.into())])),
+            Err(e) => nexus_err(&e),
+        }
+    }
+
+    /// The game takes an actor for embodied play: from its next safe point every action of that actor arrives in
+    /// `host_intents`, to be carried out by `executor` (a name the game chooses, such as `host:scene`). The actor
+    /// stays the same actor for the world and the narrative. Returns `{changed_now}`.
+    #[func]
+    fn claim(&mut self, actor: GString, executor: GString) -> Variant {
+        let l = living!(self);
+        match l.claim(&actor.to_string(), &executor.to_string()) {
+            Ok(now) => to_variant(&Value::map([("changed_now", now.into())])),
+            Err(e) => nexus_err(&e),
+        }
+    }
+
+    /// The game gives an actor back, with what it should now know: `{location?, observations: [{subject,
+    /// predicate, value, confidence?}]}`. What changed in the world is submitted as commands before this, and
+    /// every intent handed over for the actor needs its outcome reported first. Returns `{changed_now}`.
+    #[func]
+    fn release(&mut self, actor: GString, report: VarDictionary) -> Variant {
+        let l = living!(self);
+        let report = match to_value(&report.to_variant()) {
+            Ok(r) => r,
+            Err(m) => return err("INVALID_SCHEMA", &m),
+        };
+        match l.release(&actor.to_string(), &report) {
+            Ok(now) => to_variant(&Value::map([("changed_now", now.into())])),
+            Err(e) => nexus_err(&e),
+        }
+    }
+
+    /// How closely an actor is being watched, 0 to 1000 (on screen, near the player). The project's detail rules
+    /// read it to decide how much of the simulation the actor gets.
+    #[func]
+    fn set_demand(&mut self, actor: GString, demand: i64) -> Variant {
+        let l = living!(self);
+        match l.set_demand(&actor.to_string(), demand) {
+            Ok(()) => to_variant(&Value::map([("ok", true.into())])),
+            Err(e) => nexus_err(&e),
+        }
+    }
+
+    /// An actor's level of detail: `{profile, executor, epoch, demand, claimed}`, or null.
+    #[func]
+    fn fidelity(&mut self, actor: GString) -> Variant {
+        let l = living!(self);
+        to_variant(&l.fidelity(&actor.to_string()))
+    }
+
+    /// The identity map: `[{actor, entity}]` for every actor, those promoted during play included.
+    #[func]
+    fn actors(&mut self) -> Variant {
+        let l = living!(self);
+        to_variant(&l.actors())
+    }
+
+    /// What collectives have ordered their members to do, open and ended.
+    #[func]
+    fn assignments(&mut self) -> Variant {
+        let l = living!(self);
+        to_variant(&l.assignments())
+    }
+
+    /// The opportunities an actor knows of.
+    #[func]
+    fn affordances(&mut self, actor: GString) -> Variant {
+        let l = living!(self);
+        to_variant(&l.affordances(&actor.to_string()))
+    }
+
+    /// The news since event sequence `after`, worded by the project's report templates. With an `individual`,
+    /// only what that individual could tell of; an empty string gives everything.
+    #[func]
+    fn reports(&mut self, after: i64, individual: GString) -> Variant {
+        let l = living!(self);
+        let who = individual.to_string();
+        to_variant(&l.reports(after.max(0) as u64, Some(who.as_str()).filter(|w| !w.is_empty())))
+    }
+
+    /// Every action outcome so far, with who carried it out, how it ended, how long it took and what was
+    /// measured. Save it to a file to calibrate the simulated outcomes against play in the authoring tool.
+    #[func]
+    fn telemetry(&mut self) -> Variant {
+        let l = living!(self);
+        to_variant(&l.telemetry())
+    }
+
     /// The save block for the game's save slot.
     #[func]
     fn save(&mut self) -> Variant {

@@ -31,13 +31,35 @@ Errors return `{error, message}` and are never thrown.
 |---|---|
 | `open(bundle_path, seed)` | `{tick, world_hash, bundle_hash}` |
 | `submit({id?, type, params, actor?})` | receipt `{operation_id, status, code, message}`; applied at the next step |
-| `step()` | tick report `{tick, receipts, events, intents, narrative_results, projections, conditions_met, conditions_cleared, terminal}` |
+| `step()` | tick report `{tick, receipts, events, intents, narrative_results, projections, conditions_met, conditions_cleared, promoted, retired, fidelity, reports, terminal}` |
 | `tick()`, `projection(id)`, `projections()`, `conditions()` | values |
 | `entity(id)` | an entity, or a society record (an individual, an office), or null |
 | `open_intents(action_prefix)`, `explain(intent_id)` | actors' open intents; an intent with its belief basis |
 | `host_intents()`, `host_requests()`, `report_outcome(id, ok, code)` | work handed to the host, and its result |
+| `report_outcome_measured(id, ok, code, measures)` | as `report_outcome`, with what the game measured (`{name: whole number}`) |
+| `claim(actor, executor)` | `{changed_now}`. The game takes an actor: its actions then arrive in `host_intents` for `executor` |
+| `release(actor, {location?, observations})` | `{changed_now}`. The game gives it back, with what it learned in play |
+| `set_demand(actor, 0..1000)`, `fidelity(actor)` | how closely an actor is watched; its `{profile, executor, epoch, demand, claimed}` |
+| `actors()` | the identity map `[{actor, entity}]`, actors promoted during play included |
+| `assignments()`, `affordances(actor)` | what collectives have ordered; the opportunities an actor knows of |
+| `reports(after, individual)` | news worded by the project's report templates; with an individual, only what it could tell of |
+| `telemetry()` | every action outcome so far, for calibration in SCRIBE |
 | `save()` | a replay block for the save slot |
 | `load(bundle_path, block)` | as `open`; `{error: "BUNDLE_CHANGED"}` if the save was made with another bundle |
+
+**Playing an actor.** `claim` and `release` change who carries an actor's actions out, never who the actor is: its
+world individual, its beliefs and its narrative roles stay. While claimed:
+
+- each of its actions arrives in `host_intents()` with the `executor` and `execution_epoch` it was handed under;
+- the game carries the action out its own way, submits what changed as world commands, then reports the outcome,
+  ideally after the step in which the world answered those commands;
+- an actor with an action under way changes hands when that action ends (`changed_now` is false until then);
+- `release` is refused while an intent handed over for the actor has no outcome.
+
+Claims, releases, demand and outcomes are part of the save's replay log.
+
+**Calibration.** Write `telemetry()` to a file under the SCRIBE project and name it in a calibration there. SCRIBE
+compares the outcomes the game's executors produced with the outcomes the same actions have when simulated.
 
 Built against the Godot 4.7 API (`compatibility_minimum = "4.7"`).
 
