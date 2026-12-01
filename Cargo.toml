@@ -12,3 +12,4 @@ crate-type = ["cdylib"]
 godot = { version = "0.5.6", features = ["api-4-7"] }
 blackaxiom-nexus = { path = "../blackaxiom-nexus" }
 blackaxiom-settlement = { path = "../blackaxiom-settlement" }
+blackaxiom-link = { path = "../blackaxiom-link" }

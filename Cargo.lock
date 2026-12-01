@@ -23,6 +23,7 @@ dependencies = [
 name = "blackaxiom-godot"
 version = "0.1.0"
 dependencies = [
+ "blackaxiom-link",
  "blackaxiom-nexus",
  "blackaxiom-settlement",
  "godot",

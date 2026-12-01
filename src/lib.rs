@@ -1,6 +1,8 @@
 //! In-process Godot 4.7 GDExtension binding for BlackAxiom Settlement.
 //! Keeps all Godot host types outside the simulation core (NEXUS §16).
 
+mod living;
+
 use godot::prelude::*;
 use nexus::{json, Value};
 use settlement::SettlementSim;
