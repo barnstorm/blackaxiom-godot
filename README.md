@@ -1,8 +1,8 @@
 # BlackAxiom Godot 4.7 GDExtension
 
-**What it is for.** The host side: representation, input, and carrying out actions an engine hands over. This extension currently exposes one fixed simulation (`blackaxiom-settlement`) and loads compiled narrative packages (`.cngb`); `BlackAxiomLiving` (below) loads any bundle SCRIBE exports: world, actors and narrative together. How the packages divide the work: [BlackAxiom architecture](https://github.com/barnstorm/blackaxiom-nexus/blob/main/ARCHITECTURE.md).
+**What it is for.** The host side: representation, input, and carrying out actions an engine hands over, and any slot the game fills itself. `BlackAxiomSession` (below) is a session over the NEXUS composition: the engines that are compiled in (cargo features) fill their slots through the contract, and a GDScript may fill the world slot or the choosing slot instead. Two older classes remain, unchanged, for the game that still touches them: `BlackAxiomSettlement` (one fixed settlement simulation) and `BlackAxiomLiving` (any SCRIBE bundle through `link::living`, the stopgap). How the packages divide the work: [BlackAxiom architecture](https://github.com/barnstorm/blackaxiom-nexus/blob/main/ARCHITECTURE.md).
 
-Thin in-process Godot 4.7 GDExtension (`cdylib`) exposing `blackaxiom-settlement` (`NEXUS` + `EDICT` + `ORACLE` + `ANIMUS` + `OMEN` + `SCRIBE`) directly to GDScript via `BlackAxiomSettlement` (`RefCounted`). Keeps all Godot host bindings outside the simulation core (NEXUS §16).
+Thin in-process Godot 4.7 GDExtension (`cdylib`): `BlackAxiomSession` over the NEXUS composition, with EDICT, ANIMUS and OMEN behind cargo features; and, behind the `settlement` feature, `BlackAxiomSettlement` (`RefCounted`) exposing the settlement composition (`NEXUS` + `EDICT` + `ORACLE` + `ANIMUS` + `OMEN`) and `BlackAxiomLiving` over `blackaxiom-link`. Keeps all Godot host bindings outside the simulation core (NEXUS §16).
 
 ## Build
 
@@ -19,6 +19,44 @@ Copy the resulting shared library into `blackaxiom-game/bin/`:
 ```powershell
 copy target\debug\blackaxiom_godot.dll ..\blackaxiom-game\bin\blackaxiom_godot.dll
 ```
+
+## `BlackAxiomSession`: the host as an implementor of slots over the NEXUS composition
+
+`BlackAxiomSession` (`RefCounted`) is a host session over `nexus::compose::Composition`. It is opened from a SCRIBE
+export folder, read as data (`<world_id>.symbols.json` and the package of each engine that is compiled in), and the
+engines that are present fill their slots through the contract: EDICT as `nexus::Provider`/`Advance`/`Checkpoint`,
+ANIMUS as `DecisionCollector` with its decision point, OMEN as `NarrativeRunner` over `ProviderView`. The composition
+builds the ownership map from the slots, drives B0 to B7 and enforces AUTH-001 and AUTH-005. The host is never a
+consumer of an engine's internals (AGENTS.md rules 1 to 3).
+
+The engines are cargo features, each optional (ARC-007):
+
+| Build | Holds |
+|---|---|
+| `cargo build` | NEXUS, EDICT, ANIMUS, OMEN (default) and, with them, `settlement`: ORACLE, link, `BlackAxiomSettlement` and `BlackAxiomLiving` |
+| `cargo build --no-default-features --features edict` | NEXUS and EDICT only |
+| `cargo build --no-default-features --features animus,omen` | NEXUS, ANIMUS and OMEN |
+| `cargo build --no-default-features` | NEXUS only |
+
+`BlackAxiomSettlement` and `BlackAxiomLiving` (the thin layer the game still touches) are unchanged and compile only
+when every engine is on, because link and the settlement composition link them all.
+
+| Call | Returns |
+|---|---|
+| `BlackAxiomSession.features()` (static) | the engines this library was built with |
+| `open(export_dir, world_id, seed, host_world, graphs)` | `{tick, features, slots}`. `host_world`: a Node whose methods fill the world slot (`HostWorld`), or null for EDICT. `graphs`: the narrative's graphs to start |
+| `step_tick(target, budget)`, `step()` | `{tick, world_frontier, submitted: [{intent, receipt}], world_events, narrative_epoch, narrative_requests, routed_requests}` |
+| `submit({id?, type, params, actor?, effective_tick?})` | the world's receipt for a host command (a NEXUS intent; the world owns the change) |
+| `query(q)`, `provider_query(target, q)` | `{frontier, items}` through `Provider::query_at`: the shared query kinds, to the world, the agency or the narrative |
+| `events(after, limit)` | `{events, next_cursor, frontier}` through `Provider::read_events` |
+| `narrative_requests()`, `narrative_input(op, type, payload)` | the narrative's open requests (B6/B7); an input to the narrative (a task result, an acknowledgement) |
+| `set_host_chooser(node)`, `clear_host_chooser()`, `decisions()` | the choosing slot filled by a GDScript `_decide(request) -> int`; the requests answered, as data |
+| `tick()`, `frontier()`, `state_hashes()`, `slots()`, `ownership()`, `describe()`, `symbols()` | the session's state through the contract |
+
+A GDScript world implements `_describe`, `_frontier`, `_query_at`, `_read_events`, `_submit`, `_status`, `_advance_to`
+(and optionally `_validate`, `_cancel`, `_state_hash`, `_export_checkpoint`, `_restore_checkpoint`); a GDScript chooser
+implements `_decide`. The exact protocol, the build and run commands of the three headless proofs (6a, 6b, 6c) and
+what they could not prove are in [`blackaxiom-game/README.md`](../blackaxiom-game/README.md).
 
 ## `BlackAxiomLiving`: any SCRIBE bundle (world, actors, narrative)
 
