@@ -2,14 +2,27 @@
 name = "blackaxiom-godot"
 version = "0.1.0"
 edition = "2021"
-description = "In-process Godot 4.7 GDExtension host binding for BlackAxiom Settlement (NEXUS + EDICT + ORACLE + ANIMUS + OMEN)"
+description = "Godot 4.7 GDExtension host: BlackAxiomSession over the NEXUS composition, with EDICT, ANIMUS and OMEN behind cargo features and the world and choosing slots fillable from GDScript; plus the thin settlement/living layer the game still touches"
 
 [lib]
 name = "blackaxiom_godot"
 crate-type = ["cdylib"]
 
+[features]
+# Which engines are compiled into this library. Each is optional (AGENTS.md rule 1; NEXUS ARC-007).
+default = ["edict", "animus", "omen", "settlement"]
+edict = ["dep:blackaxiom-edict"]
+animus = ["dep:blackaxiom-animus"]
+omen = ["dep:blackaxiom-omen"]
+# The thin layer the game still touches: BlackAxiomSettlement (the settlement composition) and BlackAxiomLiving
+# (link's living runtime). Both link every engine and ORACLE, so they exist only when all three engines are on.
+settlement = ["edict", "animus", "omen", "dep:blackaxiom-settlement", "dep:blackaxiom-link"]
+
 [dependencies]
 godot = { version = "0.5.6", features = ["api-4-7"] }
 blackaxiom-nexus = { path = "../blackaxiom-nexus" }
-blackaxiom-settlement = { path = "../blackaxiom-settlement" }
-blackaxiom-link = { path = "../blackaxiom-link" }
+blackaxiom-edict = { path = "../blackaxiom-edict", optional = true }
+blackaxiom-animus = { path = "../blackaxiom-animus", optional = true }
+blackaxiom-omen = { path = "../blackaxiom-omen", optional = true }
+blackaxiom-settlement = { path = "../blackaxiom-settlement", optional = true }
+blackaxiom-link = { path = "../blackaxiom-link", optional = true }

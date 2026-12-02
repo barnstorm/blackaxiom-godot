@@ -1,0 +1,88 @@
+//! Godot values <-> NEXUS values for the session and its bridges (the same rules as `living.rs`: JSON in GDScript
+//! gives floats for whole numbers; those become integers, and a fractional number is an error, since the engines
+//! are integer-only for determinism).
+
+use godot::prelude::*;
+use nexus::{ErrorCode, NexusError, Value};
+
+/// Godot -> NEXUS.
+pub fn to_value(v: &Variant) -> Result<Value, String> {
+    Ok(match v.get_type() {
+        VariantType::NIL => Value::Null,
+        VariantType::BOOL => Value::Bool(v.to::<bool>()),
+        VariantType::INT => Value::Int(v.to::<i64>()),
+        VariantType::FLOAT => {
+            let f = v.to::<f64>();
+            if f.fract() != 0.0 || !f.is_finite() {
+                return Err(format!("{f} is not a whole number; the engines take integers"));
+            }
+            Value::Int(f as i64)
+        }
+        VariantType::STRING => Value::Str(v.to::<GString>().to_string()),
+        VariantType::STRING_NAME => Value::Str(v.to::<StringName>().to_string()),
+        VariantType::ARRAY => {
+            let a = v.to::<VarArray>();
+            Value::List(a.iter_shared().map(|x| to_value(&x)).collect::<Result<_, _>>()?)
+        }
+        VariantType::DICTIONARY => {
+            let d = v.to::<VarDictionary>();
+            let mut m = std::collections::BTreeMap::new();
+            for (k, x) in d.iter_shared() {
+                let key = match k.get_type() {
+                    VariantType::STRING => k.to::<GString>().to_string(),
+                    VariantType::STRING_NAME => k.to::<StringName>().to_string(),
+                    _ => return Err("dictionary keys must be strings".into()),
+                };
+                m.insert(key, to_value(&x)?);
+            }
+            Value::Map(m)
+        }
+        other => return Err(format!("a {other:?} cannot be sent to the engines")),
+    })
+}
+
+/// NEXUS -> Godot.
+pub fn to_variant(v: &Value) -> Variant {
+    match v {
+        Value::Null | Value::Unknown => Variant::nil(),
+        Value::Bool(b) => b.to_variant(),
+        Value::Int(i) => i.to_variant(),
+        Value::Str(s) => GString::from(s.as_str()).to_variant(),
+        Value::List(l) => {
+            let mut a = VarArray::new();
+            for x in l {
+                a.push(&to_variant(x));
+            }
+            a.to_variant()
+        }
+        Value::Map(m) => {
+            let mut d = VarDictionary::new();
+            for (k, x) in m {
+                d.set(&GString::from(k.as_str()).to_variant(), &to_variant(x));
+            }
+            d.to_variant()
+        }
+    }
+}
+
+pub fn err(code: &str, message: &str) -> Variant {
+    to_variant(&Value::map([("error", code.into()), ("message", message.into())]))
+}
+
+pub fn nexus_err(e: &NexusError) -> Variant {
+    err(e.code.as_str(), &e.message)
+}
+
+/// A host script's answer: a dictionary with an `error` key is an error; anything else is data.
+pub fn script_result(v: &Variant, method: &str) -> Result<Value, NexusError> {
+    let value = to_value(v).map_err(|m| NexusError::new(ErrorCode::InvalidSchema, format!("{method}: {m}")))?;
+    if let Some(e) = value.get("error") {
+        let code = e.get("code").and_then(Value::as_str).and_then(ErrorCode::parse).unwrap_or(ErrorCode::Internal);
+        let message = match e {
+            Value::Str(s) => s.clone(),
+            other => other.get("message").and_then(Value::as_str).unwrap_or("the host script returned an error").to_string(),
+        };
+        return Err(NexusError::new(code, format!("{method}: {message}")));
+    }
+    Ok(value)
+}

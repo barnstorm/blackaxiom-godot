@@ -7,7 +7,6 @@ name = "blackaxiom-animus"
 version = "0.1.0"
 dependencies = [
  "blackaxiom-nexus",
- "blackaxiom-oracle",
  "sha2",
 ]
 
@@ -23,8 +22,11 @@ dependencies = [
 name = "blackaxiom-godot"
 version = "0.1.0"
 dependencies = [
+ "blackaxiom-animus",
+ "blackaxiom-edict",
  "blackaxiom-link",
  "blackaxiom-nexus",
+ "blackaxiom-omen",
  "blackaxiom-settlement",
  "godot",
 ]
@@ -64,19 +66,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "blackaxiom-scribe"
-version = "0.1.0"
-dependencies = [
- "blackaxiom-animus",
- "blackaxiom-edict",
- "blackaxiom-link",
- "blackaxiom-nexus",
- "blackaxiom-omen",
- "blackaxiom-oracle",
- "sha2",
-]
-
-[[package]]
 name = "blackaxiom-settlement"
 version = "0.1.0"
 dependencies = [
@@ -85,7 +74,6 @@ dependencies = [
  "blackaxiom-nexus",
  "blackaxiom-omen",
  "blackaxiom-oracle",
- "blackaxiom-scribe",
 ]
 
 [[package]]
