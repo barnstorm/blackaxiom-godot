@@ -71,7 +71,7 @@ Built against the Godot 4.7 API (`compatibility_minimum = "4.7"`).
 - `trigger_shortage() -> String` — injects `sim:food_shortage` into EDICT.
 - `boost_trust() -> String` — raises cross-faction trust to trigger `sim:faction_alliance`.
 - `ack_disclosures() -> String` — acknowledges pending OMEN audience disclosures.
-- `load_cngb(path: String) -> String` — hot-loads a SCRIBE-compiled `.cngb` binary package.
+- `load_cngb(path: String) -> String` — hot-loads a readable narrative content pack (SCRIBE's `.cngpack.json` export; the name is kept for hosts).
 - `export_checkpoint() -> String` — exports a NEXUS `CoordinatedCheckpoint`.
 
 ## Known issue: the first editor import exits with a crash (Godot 4.7.2, godot-rust 0.5.6)
