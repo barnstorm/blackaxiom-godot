@@ -20,8 +20,9 @@ pub fn to_value(v: &Variant) -> Result<Value, String> {
         }
         VariantType::STRING => Value::Str(v.to::<GString>().to_string()),
         VariantType::STRING_NAME => Value::Str(v.to::<StringName>().to_string()),
+        // AnyArray: a typed Array (a script's Array[String]) is as good an array as an untyped one.
         VariantType::ARRAY => {
-            let a = v.to::<VarArray>();
+            let a = v.to::<AnyArray>();
             Value::List(a.iter_shared().map(|x| to_value(&x)).collect::<Result<_, _>>()?)
         }
         VariantType::DICTIONARY => {

@@ -21,8 +21,8 @@
 //! - `save()` / `load()`: every present slot's `nexus::Checkpoint` export in one `nexus::CoordinatedCheckpoint`
 //!   (checksummed, content-hash locked), with the tick, the cursor the agency has been shown up to, the open
 //!   narrative requests, the host intents and the claims. A changed export is refused (`EXPORT_CHANGED`). A slot
-//!   with no restore (OMEN today) is named in the block's `unsaved` and refused on load unless the host accepts that
-//!   it restarts from the export. Named gaps: the composition's own read cursor, its outstanding requests and the
+//!   with no checkpoint (a build or an engine without it) is named in the block's `unsaved` and refused on load unless
+//!   the host accepts that it restarts from the export (OMEN restores since omen 0ab967e). Named gaps: the composition's own read cursor, its outstanding requests and the
 //!   coordinator's tick are private and in no checkpoint (NEXUS §18), so the session keeps the cursor it observed
 //!   at B4 and resumes the world's reads from it after a restore, and the requests are saved as a record only.
 //! - `report_outcome(id, ok, code)`: a host-carried action's result to the agency through
@@ -515,7 +515,14 @@ impl Session {
             Ok(v) => {
                 let pack = omen::load::content_pack(&v)?;
                 let wd = Provider::describe(&world);
-                let mut dom = omen::OmenDomain::create_domain(omen::DomainConfig::new(world_id, &wd.instance_id, seed), pack, &wd.capabilities)?;
+                // What the narrative may ask of this composition: the world's capabilities and the host's. A
+                // disclosure (OMEN request_disclosure, capability presentation.disclose) is not the world's: the
+                // composition routes it to the host, and the session hands it over in host_requests() and answers it
+                // through report_outcome(), so the session advertises it (AT-46), as link's EdictView did for the
+                // game. Nothing else stands behind it.
+                let mut caps = wd.capabilities.clone();
+                caps.insert(nexus::cap::PRESENTATION_DISCLOSE.to_string());
+                let mut dom = omen::OmenDomain::create_domain(omen::DomainConfig::new(world_id, &wd.instance_id, seed), pack, &caps)?;
                 for (i, g) in graphs.iter().enumerate() {
                     dom.instantiate_graph(g, std::collections::BTreeMap::new(), &format!("host:{i}"))?;
                 }
@@ -737,7 +744,15 @@ impl Session {
     }
 
     pub fn events(&self, after: nexus::Cursor, limit: usize) -> Result<Value> {
-        let page = world_as!(&self.world.kind, w => Provider::read_events(w, after, limit, &self.observer))?;
+        self.provider_events("world", after, limit)
+    }
+
+    /// A slot's journal after cursor `after`, through the contract: `{events, next_cursor, frontier}`. `target` is
+    /// `world` (as `events`), `agency` (ANIMUS's own record of what its actors chose and why: goal selections,
+    /// plans, dispatches, refusals) or `narrative`. A host reads a slot's journal to show or explain it; nothing is
+    /// resumed for the host's own reads.
+    pub fn provider_events(&self, target: &str, after: nexus::Cursor, limit: usize) -> Result<Value> {
+        let page = self.provider(target)?.read_events(after, limit, &self.observer)?;
         Ok(Value::map([
             ("events", Value::List(page.events.iter().map(nexus::Event::to_value).collect())),
             ("next_cursor", (page.next_cursor as i64).into()),
@@ -1169,14 +1184,9 @@ impl Session {
         }
         #[cfg(feature = "omen")]
         if let Some(n) = &self.narrative {
-            // OMEN has an export (OmenDomain::export_checkpoint) and no restore, and implements no nexus::Checkpoint.
-            let _ = omen::OmenDomain::state_hash(n);
-            unsaved.push(Value::map([
-                ("slot", "narrative".into()),
-                ("instance_id", Provider::describe(n).instance_id.into()),
-                ("reason", "MISSING_CAPABILITY".into()),
-                ("message", "the narrative (OMEN) implements no nexus::Checkpoint: it has no checkpoint restore (NEXUS §18; OMEN restore is a filed gap)".into()),
-            ]));
+            // OMEN restores from its checkpoint (omen 0ab967e: nexus::Checkpoint for OmenDomain, content-hash locked),
+            // so the narrative is a component like the others; a build or a domain without it is named in `unsaved`.
+            put("narrative", self.component("narrative", n, 0));
         }
         Ok(Value::map([
             ("format", SAVE_FORMAT.into()),
@@ -1270,8 +1280,12 @@ impl Session {
                     (true, Checkpoint::state_hash(&a.kernel))
                 }
                 #[cfg(feature = "omen")]
-                _ => (false, String::new()),
-                #[cfg(not(feature = "omen"))]
+                "narrative" => {
+                    let n = s.narrative.as_mut().expect("present");
+                    Checkpoint::restore_checkpoint(n, &c.payload)?;
+                    (true, Checkpoint::state_hash(n))
+                }
+                // A slot this build holds no arm for (a build without animus, given an agency's component): not applied.
                 _ => (false, String::new()),
             };
             // A slot restored to another state hash than it saved is reported, not refused: it is the engine's
@@ -1428,7 +1442,8 @@ impl BlackAxiomSession {
     }
 
     /// Restores a save block (from `save`) into a session opened afresh from the export. `restart_unsaved` lets a
-    /// slot the save could not keep (OMEN today) restart from the export; otherwise it is refused (INCOMPLETE_SAVE).
+    /// slot the save could not keep restart from the export; otherwise it is refused (INCOMPLETE_SAVE). Every engine
+    /// present restores from its own checkpoint (EDICT, ANIMUS, OMEN).
     /// Returns `{tick, features, slots, world_hash, export_hash, restored, restarted, unsaved, mismatched}`, or
     /// `{error: EXPORT_CHANGED}` when the export is not the one the save was made from. `mismatched` names a slot
     /// whose restore gave another state hash than it saved (ANIMUS's snapshot round trip maps a running or rejected
@@ -1537,6 +1552,17 @@ impl BlackAxiomSession {
     fn events(&self, after: i64, limit: i64) -> Variant {
         let s = session!(self);
         match s.events(after.max(0) as u64, limit.max(1) as usize) {
+            Ok(v) => to_variant(&v),
+            Err(e) => nexus_err(&e),
+        }
+    }
+
+    /// As `events`, for one slot: `target` is `world`, `agency` (ANIMUS's own journal: what its actors chose and
+    /// why) or `narrative`.
+    #[func]
+    fn provider_events(&self, target: GString, after: i64, limit: i64) -> Variant {
+        let s = session!(self);
+        match s.provider_events(&target.to_string(), after.max(0) as u64, limit.max(1) as usize) {
             Ok(v) => to_variant(&v),
             Err(e) => nexus_err(&e),
         }
