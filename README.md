@@ -53,6 +53,27 @@ when every engine is on, because link and the settlement composition link them a
 | `set_host_chooser(node)`, `clear_host_chooser()`, `decisions()` | the choosing slot filled by a GDScript `_decide(request) -> int`; the requests answered, as data |
 | `tick()`, `frontier()`, `state_hashes()`, `slots()`, `ownership()`, `describe()`, `symbols()` | the session's state through the contract |
 
+The surface a game needs beyond a tick (what the Corvasse adapter's eleven calls map to; none of it goes through
+`blackaxiom-link`):
+
+| Call | Returns |
+|---|---|
+| `save()` | the save block: every present slot's `nexus::Checkpoint` export in one `nexus::CoordinatedCheckpoint` (encoded, checksummed, content-hash locked), with `tick`, `cursor` (what the agency has been shown up to), `outstanding_requests`, `host_intents`, `claimed`, `identity`, `seed`, `graphs`, `export_hash`, `components` and `unsaved` (a slot with no restore: OMEN today, named with the reason) |
+| `load(dir, world_id, block, host_world, restart_unsaved)` | opens the export afresh and restores the block: `{tick, features, slots, world_hash, export_hash, restored, restarted, unsaved, mismatched}`; `{error: EXPORT_CHANGED}` on another export, `INVALID_SCHEMA` on a tampered checkpoint, `INCOMPLETE_SAVE` when a present slot was not saved and the host did not accept its restart. `mismatched` names a slot whose restore gave another state hash than it saved (ANIMUS's snapshot round trip maps a running or rejected intent to dispatched) |
+| `report_outcome(id, ok, code)` | `{operation_id, status, code, route}`: a held intent's result to the agency through `DecisionCollector::apply_outcome` (`route: host_intent`), or a narrative request's result through the narrative's input, `core:record_task_result` (`route: narrative_request`) |
+| `host_requests()`, `host_intents()` | the narrative's open requests to the host (not the ones the composition routes to the world); the intents the host carries for its claimed actors, each with the world command its action definition names (`performs`) |
+| `claim(actor, executor)`, `release(actor)` | the host takes an actor (its actions are held back from the world from its next decision) and gives it back; a route with no fencing epoch (NEXUS §13's hand-over procedure is not built) |
+| `open_intents(prefix)`, `explain(id)` | the agency's open intents through its state query (`kind: state`: the contract carries them); an intent with its basis, read from the kernel because the contract's state query does not carry `intent_basis` |
+| `set_promotion_callback(node, event_types)`, `clear_promotion_callback()`, `promotions()`, `actors()` | "who becomes an actor" put to `_who_becomes_an_actor(question) -> Array` when the world commits an event of a registered type, with the event and the candidate individuals as data, before the agency is shown the event; default nobody; each answer created through `agent.create`. `actors()` is the identity map the session knows (promoted actors only: an actor's individual is not in the export) |
+| `action_bindings()`, `set_action_route("actor" \| "performs")` | the symbol file's action definitions that name the world action carrying them out (D6); with the route `performs`, each intent the agency returns at B2 reaches the world as that world action, its parameters as they are (default `actor`: the action symbol itself) |
+
+What these stand in for, and name: NEXUS's composition keeps its read cursor, its outstanding requests and the
+coordinator's tick private and in no checkpoint (NEXUS §18), so the session saves the cursor it observed at B4 and
+resumes the world's reads from it after a restore, and saves the requests as a record only; `Composition::step_tick`
+applies the receipts the world gives at B3 and never the final receipt of a queued command, so the session polls it
+after the tick and applies it to the agency (NEXUS §12.2); OMEN has no `nexus::Checkpoint`; the actor-to-individual
+identity map and a parameter mapping for `performs` are in link's frozen template and bindings only (D4-2).
+
 A GDScript world implements `_describe`, `_frontier`, `_query_at`, `_read_events`, `_submit`, `_status`, `_advance_to`
 (and optionally `_validate`, `_cancel`, `_state_hash`, `_export_checkpoint`, `_restore_checkpoint`); a GDScript chooser
 implements `_decide`. The exact protocol, the build and run commands of the three headless proofs (6a, 6b, 6c) and
