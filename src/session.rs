@@ -219,9 +219,6 @@ pub(crate) struct Agency {
     pub promotion: Option<Promotion>,
     /// Actors promoted at the last B4: (actor, individual, event id). The session registers them after the tick.
     pub promoted: Vec<(String, String, String)>,
-    /// The identity map the session knows: each actor with its world entity, from the symbol file's `bindings` at
-    /// open and from each promotion in play. An actor missing from it acts as its own entity id (ANIMUS's default).
-    pub identity: BTreeMap<String, String>,
 }
 
 /// An intent the session refused at B2: its action's mapping named a parameter the intent lacks.
@@ -264,13 +261,18 @@ impl Agency {
         ])
     }
 
-    /// The acting actor's world entity: the identity map's entry, or the actor id itself when it has none.
+    /// The acting actor's world entity, or the actor id itself when it has none.
     fn entity_of(&self, actor: &str) -> String {
-        self.identity.get(actor).cloned().unwrap_or_else(|| actor.to_string())
+        self.kernel.agents.get(actor).map_or_else(|| actor.to_string(), animus::AgentRecord::entity_id)
+    }
+
+    fn world_entity(world: &str, entity: &str) -> Result<nexus::RecordRef> {
+        let id = nexus::QualifiedId::parse(entity)?;
+        nexus::RecordRef::new(world, id.namespace(), id.local())
     }
 
     /// Puts the promotion question for `e` to the callback and creates each actor it names through the contract.
-    fn ask_promotion(p: &mut Promotion, kernel: &mut animus::AnimusKernel, identity: &mut BTreeMap<String, String>, e: &nexus::Event, promoted: &mut Vec<(String, String, String)>) -> Result<()> {
+    fn ask_promotion(p: &mut Promotion, kernel: &mut animus::AnimusKernel, e: &nexus::Event, promoted: &mut Vec<(String, String, String)>) -> Result<()> {
         let candidates: Vec<Value> = e
             .payload
             .get("witnesses")
@@ -309,7 +311,14 @@ impl Agency {
                     continue;
                 }
             };
-            if identity.values().any(|i| *i == individual) {
+            let entity = match Self::world_entity(&e.source, &individual) {
+                Ok(entity) => entity,
+                Err(err) => {
+                    refused.push(Value::map([("individual", individual.as_str().into()), ("code", err.code.as_str().into()), ("message", err.message.into())]));
+                    continue;
+                }
+            };
+            if kernel.agents.values().any(|actor| actor.world_entity.as_ref() == Some(&entity)) {
                 refused.push(Value::map([("individual", individual.as_str().into()), ("code", "DUPLICATE_CONFLICT".into()), ("message", "already an actor".into())]));
                 continue;
             }
@@ -328,7 +337,7 @@ impl Agency {
                 Ok(r) if r.status == Status::Completed => {
                     created.push(agent_id.as_str().into());
                     promoted.push((agent_id.clone(), individual.clone(), e.event_id.clone()));
-                    identity.insert(agent_id, individual);
+                    kernel.agents.get_mut(&agent_id).expect("completed agent.create registered the actor").world_entity = Some(entity);
                 }
                 Ok(r) => refused.push(Value::map([("individual", individual.as_str().into()), ("agent_id", agent_id.as_str().into()), ("code", r.code.map_or(Value::Null, |c| c.as_str().into())), ("message", r.message.as_str().into())])),
                 Err(err) => refused.push(Value::map([("individual", individual.as_str().into()), ("agent_id", agent_id.as_str().into()), ("code", err.code.as_str().into()), ("message", err.message.as_str().into())])),
@@ -447,7 +456,7 @@ impl DecisionCollector for Agency {
         if let Some(p) = self.promotion.as_mut() {
             let types = p.event_types.clone();
             for e in events.iter().filter(|e| types.contains(&e.event_type)) {
-                Self::ask_promotion(p, &mut self.kernel, &mut self.identity, e, &mut promoted)?;
+                Self::ask_promotion(p, &mut self.kernel, e, &mut promoted)?;
             }
         }
         self.promoted = promoted;
@@ -627,8 +636,13 @@ impl Session {
         #[cfg(feature = "animus")]
         let (agency, agency_content) = match read_json(&format!("{dir}/{world_id}.animuspack.json")) {
             Ok(v) => {
-                let kernel = animus::content::AgentPackage::from_value(&v)?.instantiate()?;
-                (Some(Agency { kernel, last_intents: Vec::new(), decisions: Default::default(), route, performs: performs.clone(), refused: Vec::new(), claimed: BTreeMap::new(), host_intents: BTreeMap::new(), promotion: None, promoted: Vec::new(), identity: bindings.clone() }), Some(v))
+                let mut kernel = animus::content::AgentPackage::from_value(&v)?.instantiate()?;
+                for (actor, entity) in &bindings {
+                    if let Some(record) = kernel.agents.get_mut(actor) {
+                        record.world_entity = Some(Agency::world_entity(&world_instance, entity)?);
+                    }
+                }
+                (Some(Agency { kernel, last_intents: Vec::new(), decisions: Default::default(), route, performs: performs.clone(), refused: Vec::new(), claimed: BTreeMap::new(), host_intents: BTreeMap::new(), promotion: None, promoted: Vec::new() }), Some(v))
             }
             Err(_) => (None, None),
         };
@@ -1312,7 +1326,10 @@ impl Session {
     pub fn actors(&self) -> Value {
         #[cfg(feature = "animus")]
         {
-            return Value::List(self.agency.iter().flat_map(|a| a.identity.iter()).map(|(actor, entity)| Value::map([("actor", actor.as_str().into()), ("entity", entity.as_str().into())])).collect());
+            return Value::List(self.agency.iter().flat_map(|a| a.kernel.agents.values())
+                .filter(|actor| actor.world_entity.is_some())
+                .map(|actor| Value::map([("actor", actor.agent_id.as_str().into()), ("entity", actor.entity_id().into())]))
+                .collect());
         }
         #[cfg(not(feature = "animus"))]
         {
@@ -1377,7 +1394,6 @@ impl Session {
             ("outstanding_requests", Value::List(self.outstanding.clone())),
             ("host_intents", self.host_intents()),
             ("claimed", self.claimed_value()),
-            ("identity", self.actors()),
             ("action_route", self.route.as_str().into()),
             ("components", Value::List(components.into_iter().map(|c| c.into()).collect())),
             ("unsaved", Value::List(unsaved)),
@@ -1501,9 +1517,12 @@ impl Session {
             if let Some(a) = s.agency.as_mut() {
                 a.host_intents = held.into_iter().filter_map(|h| h.get("id").and_then(Value::as_str).map(|id| (id.to_string(), h.clone()))).collect();
                 a.claimed = claimed;
-                // The map this session opened with (the export's `bindings`), and what the saved run promoted.
+                // Older saves kept bindings in the session instead of the agency checkpoint.
+                let world_instance = Provider::describe(&s.world).instance_id;
                 for (actor, entity) in identity {
-                    a.identity.insert(actor, entity);
+                    if let Some(record) = a.kernel.agents.get_mut(&actor) {
+                        record.world_entity = Some(Agency::world_entity(&world_instance, &entity)?);
+                    }
                 }
                 // Actors the restored kernel holds beyond the package's (promoted in the saved run) get a controller.
                 let known = s.actors.clone();
