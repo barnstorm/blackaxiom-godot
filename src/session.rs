@@ -37,10 +37,15 @@
 //!   becomes an actor" goes to the node's `_who_becomes_an_actor(question)` with the event and the candidate
 //!   individuals as data, before the agency is shown the event. Default: nobody. Each answer is created through
 //!   `agent.create` and registered as an actor. link's promotion rules and belief copy (D4-1, D4-4) stay in link.
-//! - `action_bindings()`, `set_action_route(route)`: the action definitions in the symbol file that name the world
-//!   action carrying them out (`performs`, D6). With the route `performs`, an actor's action reaches the world as
-//!   that world action, its parameters as they are. Not in the symbol file (named): a parameter mapping and the
-//!   actor-to-individual identity map, both frozen in link's template and bindings (D4-2).
+//! - `action_bindings()`, `set_action_route(route)`, `actors()`: the action definitions in the symbol file that name
+//!   the world action carrying them out (`performs`, D6), and the identity map (`bindings`: actor -> world entity).
+//!   With the route `performs`, an actor's action reaches the world as that world action, its parameters the
+//!   definition's mapping filled (`performs {command, params}`, SCRIBE cf3e71f: `{name}` is the intent's parameter,
+//!   `$actor`/`{actor}` the acting actor's world entity, `$account` its account, other text as written) and its
+//!   `actor_ref` that entity; a mapping that names a parameter the intent lacks refuses the intent (`refused` in the
+//!   tick report, FAILED / INVALID_SCHEMA to the agency, nothing sent). A definition that names the command alone
+//!   (a `performs` string, a file written before cf3e71f) is still accepted: the action is routed under that name with
+//!   the intent's parameters and actor as they are (D4-2: the mapping and the identity are data in the symbol file now).
 //!
 //! Also: the composition applies the receipts the world gives at B3; a world that queues its commands (EDICT)
 //! answers finally only after its tick, and that receipt is the agency's outcome (NEXUS §12.2), so the session
@@ -178,6 +183,17 @@ impl ActionRoute {
     }
 }
 
+/// An actor action's `performs` as its definition in the symbol file carries it (D6): the world command, and (since
+/// SCRIBE cf3e71f) the parameter mapping to fill (`{command, params}`, with a `placeholders` legend). A definition
+/// written before that names the command alone (a string): the action is routed under that name with the intent's
+/// parameters and actor as they are, and `params` is `None`.
+#[derive(Clone, Debug)]
+pub(crate) struct Performs {
+    pub command: String,
+    pub params: Option<Value>,
+}
+
+
 /// The agency slot: ANIMUS's kernel as the composition's decision collector, with what it last put to the world,
 /// the decision requests a host chooser answered, the actors the host carries (claims), and the promotion question.
 #[cfg(feature = "animus")]
@@ -188,9 +204,13 @@ pub(crate) struct Agency {
     pub last_intents: Vec<nexus::Intent>,
     /// Every decision request a host chooser has answered, as data, oldest first.
     pub decisions: std::rc::Rc<std::cell::RefCell<Vec<Value>>>,
-    /// The route an actor's action takes to the world, and the symbol file's `performs` (action -> world action).
+    /// The route an actor's action takes to the world, and the symbol file's `performs` (action -> world command and
+    /// its parameter mapping).
     pub route: ActionRoute,
-    pub performs: BTreeMap<String, String>,
+    pub performs: BTreeMap<String, Performs>,
+    /// The intents of the last B2 the session refused (its action's mapping could not be filled), with the receipt the
+    /// agency got as the outcome after the tick. None of them reaches the world.
+    pub refused: Vec<Refused>,
     /// Actors whose actions the host carries out (actor -> executor). Their intents are held back from the world.
     pub claimed: BTreeMap<String, String>,
     /// Held intents not yet reported (intent id -> data for the host).
@@ -199,9 +219,22 @@ pub(crate) struct Agency {
     pub promotion: Option<Promotion>,
     /// Actors promoted at the last B4: (actor, individual, event id). The session registers them after the tick.
     pub promoted: Vec<(String, String, String)>,
-    /// The identity map the session knows: each actor promoted in play with its world individual. An actor's
-    /// individual at open is not in the export's shared files (only in link's bindings).
+    /// The identity map the session knows: each actor with its world entity, from the symbol file's `bindings` at
+    /// open and from each promotion in play. An actor missing from it acts as its own entity id (ANIMUS's default).
     pub identity: BTreeMap<String, String>,
+}
+
+/// An intent the session refused at B2: its action's mapping named a parameter the intent lacks.
+#[cfg(feature = "animus")]
+#[derive(Clone)]
+pub(crate) struct Refused {
+    pub intent: nexus::Intent,
+    /// The world command the action's definition names.
+    pub performs: String,
+    /// What the agency got as the outcome: FAILED, INVALID_SCHEMA, the parameter named in the message.
+    pub receipt: Receipt,
+    /// Whether the agency took the receipt.
+    pub applied: bool,
 }
 
 #[cfg(feature = "animus")]
@@ -213,19 +246,27 @@ pub(crate) struct Promotion {
 
 #[cfg(feature = "animus")]
 impl Agency {
-    /// The data the host gets for a held intent: the actor's action, the world command its definition names, its
-    /// parameters as they are, and the executor that carries it out.
-    fn host_intent_value(i: &nexus::Intent, actor_action: &str, performs: Option<&String>, executor: &str) -> Value {
+    /// The data the host gets for a held intent: the actor's action and its own parameters, the world command its
+    /// definition names with the mapping filled (`params`; null when the definition names none), the actor's world
+    /// entity, and the executor that carries it out.
+    fn host_intent_value(i: &nexus::Intent, actor: &str, actor_action: &str, performs: Option<&Performs>, params: &Value, entity: &str, executor: &str) -> Value {
         Value::map([
             ("id", i.operation_id.as_str().into()),
-            ("actor", i.actor_ref.as_deref().unwrap_or_default().into()),
+            ("actor", actor.into()),
             ("action", actor_action.into()),
-            ("performs", performs.map_or(Value::Null, |p| p.as_str().into())),
+            ("performs", performs.map_or(Value::Null, |p| p.command.as_str().into())),
+            ("params", params.clone()),
+            ("entity", entity.into()),
             ("parameters", i.parameters.clone()),
             ("executor", executor.into()),
             ("state", "running".into()),
             ("requested_tick", i.effective_tick.unwrap_or(0).into()),
         ])
+    }
+
+    /// The acting actor's world entity: the identity map's entry, or the actor id itself when it has none.
+    fn entity_of(&self, actor: &str) -> String {
+        self.identity.get(actor).cloned().unwrap_or_else(|| actor.to_string())
     }
 
     /// Puts the promotion question for `e` to the callback and creates each actor it names through the contract.
@@ -341,20 +382,51 @@ impl animus::decision::DecisionPoint for HostChooser {
 
 #[cfg(feature = "animus")]
 impl DecisionCollector for Agency {
+    /// B2: each intent the kernel took is routed. Under `performs`, an action whose definition names a world command
+    /// goes to the world as that command, its parameters the definition's mapping filled with the intent's parameters
+    /// and the actor's world entity, under that entity as `actor_ref` (what link's template did). A mapping that names
+    /// a parameter the intent lacks refuses the intent (link's rule): a FAILED / INVALID_SCHEMA receipt is its
+    /// outcome, applied to the agency after the tick, and nothing goes to the world. A claimed actor's intent is held
+    /// for the host instead, with the mapping filled beside the actor's own parameters.
     fn collect_decisions(&mut self, tx_id: &str, tick: Tick, world: &dyn Provider, observer: &Observer, budget: usize) -> Result<Vec<nexus::Intent>> {
         let intents = animus::AnimusKernel::collect_decisions(&mut self.kernel, tx_id, tick, world, observer, budget)?;
         let mut to_world = Vec::new();
+        self.refused.clear();
         for mut i in intents {
             let actor_action = i.action_type.clone();
             let actor = i.actor_ref.clone().unwrap_or_default();
+            let entity = self.entity_of(&actor);
+            let mut performs: Option<&Performs> = None;
+            let mut params = Value::Null;
             if self.route == ActionRoute::Performs {
                 if let Some(p) = self.performs.get(&actor_action) {
-                    i.action_type = p.clone();
+                    let filled = match &p.params {
+                        None => Ok(i.parameters.clone()),
+                        Some(t) => fill(t, &i.parameters, &entity),
+                    };
+                    match filled {
+                        Ok(f) => {
+                            if p.params.is_some() {
+                                i.parameters = f.clone();
+                            }
+                            i.action_type = p.command.clone();
+                            i.actor_ref = Some(entity.clone());
+                            params = f;
+                            performs = Some(p);
+                        }
+                        Err(e) => {
+                            let mut receipt = Receipt::new(&i.operation_id, Status::Failed);
+                            receipt.code = Some(ErrorCode::InvalidSchema);
+                            receipt.message = e.message.clone();
+                            self.refused.push(Refused { intent: i, performs: p.command.clone(), receipt, applied: false });
+                            continue;
+                        }
+                    }
                 }
             }
             match self.claimed.get(&actor) {
                 Some(executor) => {
-                    let v = Self::host_intent_value(&i, &actor_action, self.performs.get(&actor_action), executor);
+                    let v = Self::host_intent_value(&i, &actor, &actor_action, performs, &params, &entity, executor);
                     self.host_intents.insert(i.operation_id.clone(), v);
                 }
                 None => to_world.push(i),
@@ -430,18 +502,76 @@ fn text_to_value(text: &str, path: &str) -> Result<Value> {
     nexus::json::parse(text).map_err(|e| NexusError::new(e.code, format!("{path}: {}", e.message)))
 }
 
-/// The action definitions in a `blackaxiom.symbols` file that name the world action carrying them out.
-fn performs_of(symbols: &Value) -> BTreeMap<String, String> {
+/// The action definitions in a `blackaxiom.symbols` file that name the world action carrying them out: the world
+/// command, and the parameter mapping to fill when the definition carries one (`performs {command, params}`, SCRIBE
+/// cf3e71f). A definition that names the command alone (a string, a file written before cf3e71f) is accepted with no
+/// mapping: the action is routed under that name with the intent's parameters as they are.
+fn performs_of(symbols: &Value) -> BTreeMap<String, Performs> {
     let mut out = BTreeMap::new();
     for s in symbols.get("symbols").and_then(Value::as_list).unwrap_or(&[]) {
         if s.get("kind").and_then(Value::as_str) != Some("action") {
             continue;
         }
-        if let (Some(id), Some(p)) = (s.get("id").and_then(Value::as_str), s.get("definition").and_then(|d| d.get("performs")).and_then(Value::as_str)) {
-            out.insert(id.to_string(), p.to_string());
-        }
+        let Some(id) = s.get("id").and_then(Value::as_str) else { continue };
+        let Some(p) = s.get("definition").and_then(|d| d.get("performs")) else { continue };
+        let performs = match p {
+            Value::Str(command) => Performs { command: command.to_string(), params: None },
+            Value::Map(_) => {
+                let Some(command) = p.get("command").and_then(Value::as_str).filter(|c| !c.is_empty()) else { continue };
+                Performs { command: command.to_string(), params: Some(p.get("params").cloned().unwrap_or_else(|| Value::Map(Default::default()))) }
+            }
+            _ => continue,
+        };
+        out.insert(id.to_string(), performs);
     }
     out
+}
+
+/// The identity map in a `blackaxiom.symbols` file (`bindings`, SCRIBE cf3e71f): each actor's world entity. Empty for
+/// a file written before it.
+fn bindings_of(symbols: &Value) -> BTreeMap<String, String> {
+    symbols
+        .get("bindings")
+        .and_then(Value::as_map)
+        .map(|m| m.iter().filter_map(|(k, v)| v.as_str().map(|e| (k.clone(), e.to_string()))).collect())
+        .unwrap_or_default()
+}
+
+/// Fills a `performs.params` mapping as its legend says (the authored form, which is link's template's): a whole
+/// `{name}` is the intent's parameter `name` (its value); `{name}` inside text is that parameter as a string; a whole
+/// `$actor` or `{actor}` is the acting actor's world entity; a whole `$account` is `account:` and that entity; any other
+/// text (another `$word` too, and a number) is kept as written. A `{name}` the intent lacks, or one left in text
+/// (a parameter that is not a string), fails the intent (link's rule): nothing is guessed.
+#[cfg(any(feature = "animus", test))]
+fn fill(template: &Value, params: &Value, actor: &str) -> Result<Value> {
+    Ok(match template {
+        Value::Str(s) if s == "$actor" => actor.into(),
+        Value::Str(s) if s == "$account" => format!("account:{actor}").into(),
+        Value::Str(s) if s.contains('{') => {
+            let whole = s.strip_prefix('{').and_then(|r| r.strip_suffix('}')).filter(|n| !n.contains('{'));
+            match whole {
+                Some("actor") => actor.into(),
+                Some(name) => params.get(name).cloned().ok_or_else(|| NexusError::new(ErrorCode::InvalidSchema, format!("the intent has no parameter {name}")))?,
+                None => {
+                    let mut out = s.replace("{actor}", actor);
+                    if let Some(m) = params.as_map() {
+                        for (k, v) in m {
+                            if let Some(t) = v.as_str() {
+                                out = out.replace(&format!("{{{k}}}"), t);
+                            }
+                        }
+                    }
+                    if out.contains('{') {
+                        return Err(NexusError::new(ErrorCode::InvalidSchema, format!("unfilled parameter in {s}")));
+                    }
+                    out.into()
+                }
+            }
+        }
+        Value::Map(m) => Value::Map(m.iter().map(|(k, v)| Ok((k.clone(), fill(v, params, actor)?))).collect::<Result<_>>()?),
+        Value::List(l) => Value::List(l.iter().map(|v| fill(v, params, actor)).collect::<Result<_>>()?),
+        other => other.clone(),
+    })
 }
 
 impl Session {
@@ -460,6 +590,7 @@ impl Session {
             return Err(bad(format!("{dir}/{world_id}.symbols.json is not a blackaxiom.symbols file")));
         }
         let performs = performs_of(&symbols);
+        let bindings = bindings_of(&symbols);
         let mut export_parts: BTreeMap<String, Value> = BTreeMap::new();
         export_parts.insert("symbols".into(), symbols.clone());
         let mut content_hashes = BTreeMap::new();
@@ -497,7 +628,7 @@ impl Session {
         let (agency, agency_content) = match read_json(&format!("{dir}/{world_id}.animuspack.json")) {
             Ok(v) => {
                 let kernel = animus::content::AgentPackage::from_value(&v)?.instantiate()?;
-                (Some(Agency { kernel, last_intents: Vec::new(), decisions: Default::default(), route, performs: performs.clone(), claimed: BTreeMap::new(), host_intents: BTreeMap::new(), promotion: None, promoted: Vec::new(), identity: BTreeMap::new() }), Some(v))
+                (Some(Agency { kernel, last_intents: Vec::new(), decisions: Default::default(), route, performs: performs.clone(), refused: Vec::new(), claimed: BTreeMap::new(), host_intents: BTreeMap::new(), promotion: None, promoted: Vec::new(), identity: bindings.clone() }), Some(v))
             }
             Err(_) => (None, None),
         };
@@ -545,7 +676,7 @@ impl Session {
         let actors: Vec<String> = Vec::new();
         // A build without a slot never reads these; the cfg arms above still bind them.
         #[cfg(not(feature = "animus"))]
-        let _ = (&performs, &agency, &actors);
+        let _ = (&performs, &bindings, &agency, &actors);
         #[cfg(not(feature = "omen"))]
         let _ = &narrative;
         let slots = Slots {
@@ -624,7 +755,18 @@ impl Session {
         let narrative: Option<&mut dyn NarrativeRunner> = self.narrative.as_mut().map(|n| n as &mut dyn NarrativeRunner);
         #[cfg(not(feature = "omen"))]
         let narrative: Option<&mut dyn NarrativeRunner> = None;
-        let mut report = self.composition.step_tick(&mut self.world, agency, narrative, &self.observer, target, budget)?;
+        let mut report = match self.composition.step_tick(&mut self.world, agency, narrative, &self.observer, target, budget) {
+            Ok(r) => r,
+            Err(e) => {
+                // The composition aborted the agency's provisional state: nothing of this B2 was routed.
+                #[cfg(feature = "animus")]
+                if let Some(a) = self.agency.as_mut() {
+                    a.refused.clear();
+                    a.last_intents.clear();
+                }
+                return Err(e);
+            }
+        };
         let promoted = self.after_tick(&mut report);
         Ok(self.report_value(&report, &promoted))
     }
@@ -635,6 +777,14 @@ impl Session {
     fn after_tick(&mut self, report: &mut TickReport) -> Vec<(String, String, String)> {
         #[cfg(feature = "animus")]
         if let Some(a) = self.agency.as_mut() {
+            // The intents the session refused at B2: the agency takes their outcome now that its state is committed.
+            let refused = a.refused.clone();
+            for r in &refused {
+                let applied = DecisionCollector::apply_outcome(a, &r.receipt).is_ok();
+                if let Some(x) = a.refused.iter_mut().find(|x| x.intent.operation_id == r.intent.operation_id) {
+                    x.applied = applied;
+                }
+            }
             for r in report.submitted_receipts.iter_mut() {
                 if r.status.is_terminal() {
                     continue;
@@ -693,10 +843,15 @@ impl Session {
             submitted.push(Value::map([("intent", Value::Null), ("receipt", r.to_value())]));
         }
         let promoted = Value::List(promoted.iter().map(|(actor, individual, ev)| Value::map([("actor", actor.as_str().into()), ("individual", individual.as_str().into()), ("event_id", ev.as_str().into())])).collect());
+        #[cfg(feature = "animus")]
+        let refused = Value::List(self.agency.iter().flat_map(|a| a.refused.iter()).map(|r| Value::map([("intent", r.intent.to_value()), ("performs", r.performs.as_str().into()), ("receipt", r.receipt.to_value()), ("applied", r.applied.into())])).collect());
+        #[cfg(not(feature = "animus"))]
+        let refused = Value::List(Vec::new());
         Value::map([
             ("tick", report.tick.into()),
             ("world_frontier", report.world_frontier.as_ref().map(frontier_value).unwrap_or(Value::Null)),
             ("submitted", Value::List(submitted)),
+            ("refused", refused),
             ("world_events", Value::List(report.world_events.iter().map(nexus::Event::to_value).collect())),
             ("narrative_epoch", report.narrative_epoch.clone().unwrap_or(Value::Null)),
             ("narrative_requests", Value::List(report.narrative_requests.clone())),
@@ -875,22 +1030,42 @@ impl Session {
 
     // ---------------------------------------------------------------------------------------- action bindings (D6)
 
-    /// The action definitions in the symbol file that name the world action carrying them out: `{action: {performs, label}}`.
+    /// The action definitions in the symbol file that name the world action carrying them out:
+    /// `{action: {performs: world command, label, params?, placeholders?}}`: `params` is the authored parameter mapping
+    /// (when the definition carries one) and `placeholders` its legend, both as the file has them.
     pub fn action_bindings(&self) -> Value {
         let mut out = BTreeMap::new();
         for s in self.symbols.get("symbols").and_then(Value::as_list).unwrap_or(&[]) {
             if s.get("kind").and_then(Value::as_str) != Some("action") {
                 continue;
             }
-            if let (Some(id), Some(p)) = (s.get("id").and_then(Value::as_str), s.get("definition").and_then(|d| d.get("performs")).and_then(Value::as_str)) {
-                out.insert(id.to_string(), Value::map([("performs", p.into()), ("label", s.get("label").cloned().unwrap_or(Value::Null))]));
+            let Some(id) = s.get("id").and_then(Value::as_str) else { continue };
+            let Some(p) = s.get("definition").and_then(|d| d.get("performs")) else { continue };
+            let (command, params, placeholders) = match p {
+                Value::Str(c) => (c.to_string(), None, None),
+                Value::Map(_) => (
+                    p.get("command").and_then(Value::as_str).unwrap_or_default().to_string(),
+                    Some(p.get("params").cloned().unwrap_or_else(|| Value::Map(Default::default()))),
+                    s.get("definition").and_then(|d| d.get("placeholders")).cloned(),
+                ),
+                _ => continue,
+            };
+            let mut m: BTreeMap<String, Value> = BTreeMap::new();
+            m.insert("performs".into(), command.into());
+            m.insert("label".into(), s.get("label").cloned().unwrap_or(Value::Null));
+            if let Some(v) = params {
+                m.insert("params".into(), v);
             }
+            if let Some(v) = placeholders {
+                m.insert("placeholders".into(), v);
+            }
+            out.insert(id.to_string(), Value::Map(m));
         }
         Value::Map(out)
     }
 
     /// How an actor's action reaches the world from the next tick: `actor` (the action symbol itself) or `performs`
-    /// (the world action its definition names, when it names one).
+    /// (the world action its definition names, with its mapping filled, when it names one). Returns `{route, bindings}`.
     pub fn set_action_route(&mut self, route: &str) -> Result<Value> {
         let route = match route {
             "actor" => ActionRoute::Actor,
@@ -1132,7 +1307,8 @@ impl Session {
         Value::List(Vec::new())
     }
 
-    /// The identity map the session knows: each promoted actor with its world individual.
+    /// The identity map the session knows: each actor with its world individual, `[{actor, entity}]`: the symbol
+    /// file's `bindings` at open, and each actor promoted in play.
     pub fn actors(&self) -> Value {
         #[cfg(feature = "animus")]
         {
@@ -1325,7 +1501,10 @@ impl Session {
             if let Some(a) = s.agency.as_mut() {
                 a.host_intents = held.into_iter().filter_map(|h| h.get("id").and_then(Value::as_str).map(|id| (id.to_string(), h.clone()))).collect();
                 a.claimed = claimed;
-                a.identity = identity;
+                // The map this session opened with (the export's `bindings`), and what the saved run promoted.
+                for (actor, entity) in identity {
+                    a.identity.insert(actor, entity);
+                }
                 // Actors the restored kernel holds beyond the package's (promoted in the saved run) get a controller.
                 let known = s.actors.clone();
                 for actor in a.kernel.agents.keys() {
@@ -1495,7 +1674,10 @@ impl BlackAxiomSession {
     }
 
     /// One coordinated tick (B0 to B7) to `target`. Returns `{tick, world_frontier, submitted: [{intent, receipt}],
-    /// world_events, narrative_epoch, narrative_requests, routed_requests, host_intents, promoted}`.
+    /// refused: [{intent, performs, receipt, applied}], world_events, narrative_epoch, narrative_requests,
+    /// routed_requests, host_intents, promoted}`: `submitted` is what the world took at B3 (each intent as routed:
+    /// the world command, its mapping filled, the actor's world entity as actor_ref), `refused` what the session kept
+    /// back at B2 because the mapping named a parameter the intent lacks (FAILED / INVALID_SCHEMA to the agency).
     #[func]
     fn step_tick(&mut self, target: i64, budget: i64) -> Variant {
         let s = session!(self, mut);
@@ -1607,7 +1789,8 @@ impl BlackAxiomSession {
     }
 
     /// The intents the host carries out for its claimed actors, until each has its outcome:
-    /// `[{id, actor, action, performs, parameters, executor, state, requested_tick}]`.
+    /// `[{id, actor, action, performs, params, entity, parameters, executor, state, requested_tick}]` (`params` is the
+    /// definition's mapping filled, `parameters` the actor's own; both as the actor gave them under the actor route).
     #[func]
     fn host_intents(&self) -> Variant {
         let s = session!(self);
@@ -1693,8 +1876,8 @@ impl BlackAxiomSession {
         to_variant(&s.promotions())
     }
 
-    /// The identity map the session knows: each promoted actor with its world individual, `[{actor, entity}]`. Empty
-    /// at open: an actor's individual is not in the export's shared files.
+    /// The identity map the session knows: each actor with its world individual, `[{actor, entity}]`. The symbol
+    /// file's `bindings` at open (SCRIBE cf3e71f), and each actor promoted in play.
     #[func]
     fn actors(&self) -> Variant {
         let s = session!(self);
@@ -1702,7 +1885,8 @@ impl BlackAxiomSession {
     }
 
     /// The action definitions in the symbol file that name the world action carrying them out:
-    /// `{action: {performs: world action, label}}` (D6).
+    /// `{action: {performs: world command, label, params?, placeholders?}}` (D6): the mapping and its legend as the
+    /// file has them.
     #[func]
     fn action_bindings(&self) -> Variant {
         let s = session!(self);
@@ -1710,7 +1894,8 @@ impl BlackAxiomSession {
     }
 
     /// How an actor's action reaches the world from the next tick: `actor` (the action symbol itself; the default) or
-    /// `performs` (the world action its definition names). Returns `{route, bindings}`.
+    /// `performs` (the world action its definition names, with its mapping filled and under the actor's world entity).
+    /// Returns `{route, bindings}`.
     #[func]
     fn set_action_route(&mut self, route: GString) -> Variant {
         let s = session!(self, mut);
@@ -1787,5 +1972,57 @@ impl BlackAxiomSession {
     #[func]
     fn clear_host_chooser(&mut self) -> Variant {
         self.set_chooser(None, false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn v(s: &str) -> Value {
+        nexus::json::parse(s).expect("json")
+    }
+
+    #[test]
+    fn performs_and_bindings_read_both_forms() {
+        let symbols = v(
+            r#"{"symbols":[
+                {"id":"action:patrol","kind":"action","label":"Patrol","definition":{"performs":{"command":"example:patrol","params":{"target":"{target}"},"placeholders":{"{target}":"x"}}}},
+                {"id":"action:trade","kind":"action","definition":{"performs":{"command":"example:trade","params":{}}}},
+                {"id":"action:old","kind":"action","definition":{"performs":"example:old"}},
+                {"id":"action:none","kind":"action","definition":{}},
+                {"id":"example:patrol","kind":"action","definition":{"command":"core:emit"}}
+            ],"bindings":{"agent:ada":"individual:ada"}}"#,
+        );
+        let p = performs_of(&symbols);
+        assert_eq!(p.len(), 3);
+        assert_eq!(p["action:patrol"].command, "example:patrol");
+        assert_eq!(p["action:patrol"].params, Some(v(r#"{"target":"{target}"}"#)));
+        assert_eq!(p["action:trade"].params, Some(Value::Map(Default::default())));
+        assert_eq!(p["action:old"].command, "example:old");
+        assert_eq!(p["action:old"].params, None);
+        assert_eq!(bindings_of(&symbols), BTreeMap::from([("agent:ada".to_string(), "individual:ada".to_string())]));
+        assert!(bindings_of(&v(r#"{"symbols":[]}"#)).is_empty());
+    }
+
+    #[test]
+    fn fill_follows_the_legend() {
+        let params = v(r#"{"target":"site:north","n":3,"on":true}"#);
+        let actor = "individual:gil";
+        assert_eq!(fill(&v(r#""{target}""#), &params, actor).unwrap(), v(r#""site:north""#));
+        assert_eq!(fill(&v(r#""{n}""#), &params, actor).unwrap(), 3.into());
+        assert_eq!(fill(&v(r#""$actor""#), &params, actor).unwrap(), v(r#""individual:gil""#));
+        assert_eq!(fill(&v(r#""{actor}""#), &params, actor).unwrap(), v(r#""individual:gil""#));
+        assert_eq!(fill(&v(r#""$account""#), &params, actor).unwrap(), v(r#""account:individual:gil""#));
+        assert_eq!(fill(&v(r#""site {target} by {actor}""#), &params, actor).unwrap(), v(r#""site site:north by individual:gil""#));
+        assert_eq!(fill(&v(r#""$location""#), &params, actor).unwrap(), v(r#""$location""#));
+        assert_eq!(fill(&v(r#""plain {not a placeholder""#), &params, actor).unwrap_err().message, "unfilled parameter in plain {not a placeholder");
+        assert_eq!(fill(&v(r#"{"a":"{target}","b":["$actor",{"c":"{n}"}],"d":900,"e":null}"#), &params, actor).unwrap(), v(r#"{"a":"site:north","b":["individual:gil",{"c":3}],"d":900,"e":null}"#));
+        assert_eq!(fill(&Value::Map(Default::default()), &params, actor).unwrap(), Value::Map(Default::default()));
+        assert_eq!(fill(&v(r#""{site}""#), &params, actor).unwrap_err().message, "the intent has no parameter site");
+        assert_eq!(fill(&v(r#""site {site}""#), &params, actor).unwrap_err().message, "unfilled parameter in site {site}");
+        assert_eq!(fill(&v(r#""{a}{b}""#), &params, actor).unwrap_err().message, "unfilled parameter in {a}{b}");
+        assert_eq!(fill(&v(r#""n is {n}""#), &params, actor).unwrap_err().message, "unfilled parameter in n is {n}");
+        assert_eq!(fill(&v(r#"{"a":"{site}"}"#), &params, actor).unwrap_err().code, ErrorCode::InvalidSchema);
     }
 }
