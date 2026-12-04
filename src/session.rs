@@ -1111,8 +1111,10 @@ impl Session {
         Value::List(Vec::new())
     }
 
-    /// The host takes an actor: from its next decision, its actions arrive in `host_intents` for `executor` and
-    /// are not given to the world. A route with no fencing epoch (NEXUS §13: the hand-over procedure is not built).
+    /// The host takes an actor at a barrier (NEXUS §13): the kernel hands the actor's activity over to `executor`
+    /// with a fencing epoch (the old executor's epoch is fenced from here), the execution authority moves in the
+    /// ownership map, and from its next decision its actions arrive in `host_intents` and are not given to the
+    /// world. The result carries the epoch.
     pub fn claim(&mut self, actor: &str, executor: &str) -> Result<Value> {
         #[cfg(feature = "animus")]
         {
@@ -1125,14 +1127,38 @@ impl Session {
             if executor.is_empty() || executor == animus::DEFAULT_EXECUTOR {
                 return Err(bad("a claim names the host's own executor"));
             }
+            let lease = a.kernel.fidelity.leases.current(actor).cloned().ok_or_else(|| NexusError::new(ErrorCode::NotAuthorised, format!("{actor} holds no execution lease")))?;
+            if lease.holder == executor {
+                return Err(NexusError::new(ErrorCode::PreconditionFailed, format!("{actor} is already {executor}'s")));
+            }
+            let req = Self::handover(&self.composition.coordinator.session_id, &a.kernel, actor, executor, lease.epoch, "claim")?;
+            let r = self.composition.hand_off(&mut a.kernel, req)?;
             a.claimed.insert(actor.to_string(), executor.to_string());
-            Ok(Value::map([("actor", actor.into()), ("executor", executor.into()), ("changed_now", true.into())]))
+            Ok(Value::map([("actor", actor.into()), ("executor", executor.into()), ("epoch", ((lease.epoch + 1) as i64).into()), ("changed_now", true.into()), ("receipt", r.to_value())]))
         }
         #[cfg(not(feature = "animus"))]
         {
             let _ = (actor, executor);
             Err(NexusError::new(ErrorCode::MissingCapability, "this library was built without the animus feature: nothing to claim"))
         }
+    }
+
+    /// The hand-over request for `actor` to `executor` from the epoch it is at (NEXUS §13), its checkpoint taken at
+    /// the safe point the barrier is.
+    #[cfg(feature = "animus")]
+    fn handover(session_id: &str, kernel: &animus::AnimusKernel, actor: &str, executor: &str, revoked_epoch: u64, why: &str) -> Result<nexus::HandoffRequest> {
+        let checkpoint = nexus::ActivityHandoff::execution_checkpoint(kernel, actor)?;
+        Ok(nexus::HandoffRequest {
+            actor_id: actor.into(),
+            operation_id: format!("{session_id}:{why}:{actor}:{}", revoked_epoch + 1),
+            from_executor: checkpoint.get("executor").and_then(Value::as_str).unwrap_or_default().to_string(),
+            to_executor: executor.into(),
+            revoked_epoch,
+            granted_epoch: revoked_epoch + 1,
+            checkpoint_version: animus::CHECKPOINT_VERSION,
+            checkpoint,
+            resource_claims: Vec::new(),
+        })
     }
 
     /// The host gives an actor back. Every intent handed over for it must have its outcome reported first.
@@ -1150,7 +1176,12 @@ impl Session {
                 a.claimed.insert(actor.to_string(), String::new());
                 return Err(NexusError::new(ErrorCode::PreconditionFailed, format!("report the outcome of {id} before releasing {actor}")));
             }
-            Ok(Value::map([("actor", actor.into()), ("changed_now", true.into())]))
+            // Back to the kernel's own executor, at the next epoch (NEXUS §13).
+            let lease = a.kernel.fidelity.leases.current(actor).cloned().ok_or_else(|| NexusError::new(ErrorCode::NotAuthorised, format!("{actor} holds no execution lease")))?;
+            let req = Self::handover(&self.composition.coordinator.session_id, &a.kernel, actor, animus::DEFAULT_EXECUTOR, lease.epoch, "release")?;
+            let r = self.composition.hand_off(&mut a.kernel, req)?;
+            a.claimed.remove(actor);
+            Ok(Value::map([("actor", actor.into()), ("epoch", ((lease.epoch + 1) as i64).into()), ("changed_now", true.into()), ("receipt", r.to_value())]))
         }
         #[cfg(not(feature = "animus"))]
         {

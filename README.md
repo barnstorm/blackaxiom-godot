@@ -62,7 +62,7 @@ The surface a game needs beyond a tick (what the Corvasse adapter's eleven calls
 | `load(dir, world_id, block, host_world, restart_unsaved)` | opens the export afresh and restores the block: `{tick, features, slots, world_hash, export_hash, restored, restarted, unsaved, mismatched}`; `{error: EXPORT_CHANGED}` on another export, `INVALID_SCHEMA` on a tampered checkpoint, `INCOMPLETE_SAVE` when a present slot was not saved and the host did not accept its restart. `mismatched` names a slot whose restore gave another state hash than it saved (ANIMUS's snapshot round trip maps a running or rejected intent to dispatched) |
 | `report_outcome(id, ok, code)` | `{operation_id, status, code, route}`: a held intent's result to the agency through `DecisionCollector::apply_outcome` (`route: host_intent`), or a narrative request's result through the narrative's input, `core:record_task_result` (`route: narrative_request`) |
 | `host_requests()`, `host_intents()` | the narrative's open requests to the host (not the ones the composition routes to the world); the intents the host carries for its claimed actors, `[{id, actor, action, performs, params, entity, parameters, executor, state, requested_tick}]`: the world command its action definition names (`performs`) with the definition's mapping filled (`params`), the actor's world entity (`entity`) and the actor's own parameters (`parameters`) |
-| `claim(actor, executor)`, `release(actor)` | the host takes an actor (its actions are held back from the world from its next decision) and gives it back; a route with no fencing epoch (NEXUS §13's hand-over procedure is not built) |
+| `claim(actor, executor)`, `release(actor)` | the host takes an actor and gives it back through NEXUS §13's hand-over: at the barrier the session is at, the kernel takes the actor's execution checkpoint, the old executor's lease is revoked and the new one granted at the next epoch (`{actor, executor, epoch, changed_now, receipt}`), the old epoch is fenced from here, and the execution authority over the actor moves in the ownership map; from its next decision its actions are held back from the world for the host |
 | `open_intents(prefix)`, `explain(id)` | the agency's open intents through its state query (`kind: state`: the contract carries them); an intent with its basis, read from the kernel because the contract's state query does not carry `intent_basis` |
 | `set_promotion_callback(node, event_types)`, `clear_promotion_callback()`, `promotions()`, `actors()` | "who becomes an actor" put to `_who_becomes_an_actor(question) -> Array` when the world commits an event of a registered type, with the event and the candidate individuals as data, before the agency is shown the event; default nobody; each answer created through `agent.create`. `actors()` is the identity map the session knows, `[{actor, entity}]`: the symbol file's `bindings` at open (SCRIBE cf3e71f) and each actor promoted in play; an actor missing from it acts as its own entity id |
 | `action_bindings()`, `set_action_route("actor" \| "performs")` | `{action: {performs: world command, label, params?, placeholders?}}`: the symbol file's action definitions that name the world action carrying them out (D6), with the parameter mapping and its legend as the file has them (SCRIBE cf3e71f). With the route `performs`, each intent the agency returns at B2 reaches the world as that world action, its parameters the mapping filled as the legend says (a whole `{name}` is the intent's parameter, `{name}` in text its string, `$actor`/`{actor}` the acting actor's world entity, `$account` `account:` and that entity, other text as written), under that entity as `actor_ref`: what link's template and bindings did, now from data. A `{name}` the intent lacks refuses the intent (`refused` in the report). A definition that names the command alone (a `performs` string, a file written before cf3e71f) is still accepted: the action is routed under that name with the intent's parameters and actor as they are. Default `actor`: the action symbol itself |
@@ -99,7 +99,7 @@ Errors return `{error, message}` and are never thrown.
 | `open_intents(action_prefix)`, `explain(intent_id)` | actors' open intents; an intent with its belief basis |
 | `host_intents()`, `host_requests()`, `report_outcome(id, ok, code)` | work handed to the host, and its result |
 | `report_outcome_measured(id, ok, code, measures)` | as `report_outcome`, with what the game measured (`{name: whole number}`) |
-| `claim(actor, executor)` | `{changed_now}`. The game takes an actor: its actions then arrive in `host_intents` for `executor` |
+| `claim(actor, executor)` | `{epoch, changed_now, receipt}`. The game takes an actor: its actions then arrive in `host_intents` for `executor`, under that epoch |
 | `release(actor, {location?, observations})` | `{changed_now}`. The game gives it back, with what it learned in play |
 | `set_demand(actor, 0..1000)`, `fidelity(actor)` | how closely an actor is watched; its `{profile, executor, epoch, demand, claimed}` |
 | `actors()` | the identity map `[{actor, entity}]`, actors promoted during play included |
@@ -110,9 +110,11 @@ Errors return `{error, message}` and are never thrown.
 | `load(bundle_path, block)` | as `open`; `{error: "BUNDLE_CHANGED"}` if the save was made with another bundle |
 
 **Playing an actor.** `claim` and `release` change who carries an actor's actions out, never who the actor is: its
-world individual, its beliefs and its narrative roles stay. While claimed:
+world individual, its beliefs and its narrative roles stay. Each is a hand-over at a barrier (NEXUS §13): the
+kernel's checkpoint of the actor's activity is taken, the lease moves to the new executor at the next epoch, and a
+result that arrives under the old epoch is refused. While claimed:
 
-- each of its actions arrives in `host_intents()` with the `executor` and `execution_epoch` it was handed under;
+- each of its new actions arrives in `host_intents()` with the `executor` and `execution_epoch` it was handed under;
 - the game carries the action out its own way, submits what changed as world commands, then reports the outcome,
   ideally after the step in which the world answered those commands;
 - an actor with an action under way changes hands when that action ends (`changed_now` is false until then);
