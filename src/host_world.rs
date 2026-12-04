@@ -159,7 +159,12 @@ impl Provider for HostWorld {
         Ok(ProjectionPage { frontier, items })
     }
 
-    fn read_events(&self, after: Cursor, limit: usize, observer: &Observer) -> Result<EventPage> {
+    /// The host script's `_read_events(after, limit, observer)` is the host SDK's shape and stays so; the
+    /// contract's scope, through-cursor and filter are applied here, on what it returns (NEXUS §8).
+    fn read_events(&self, scope: &str, after: Cursor, through: Option<Cursor>, filter: &nexus::EventFilter, observer: &Observer, limit: usize) -> Result<EventPage> {
+        if scope != nexus::journal::WORLD {
+            return Err(NexusError::new(ErrorCode::UnknownReference, format!("a host world keeps the {} journal, not {scope}", nexus::journal::WORLD)));
+        }
         let v = self.call("_read_events", &[(after as i64).to_variant(), (limit as i64).to_variant(), observer_variant(observer)])?;
         let source = self.descriptor.instance_id.clone();
         let (events, next_cursor, reported) = match &v {
@@ -177,6 +182,12 @@ impl Provider for HostWorld {
             Some(f) => frontier_from(&f, "_read_events")?,
             None => self.get_frontier("world")?,
         };
+        let through = through.unwrap_or(frontier.cursor);
+        if after > frontier.cursor || through > frontier.cursor {
+            return Err(NexusError::new(ErrorCode::StaleCursor, format!("cursor beyond the host world's head {}", frontier.cursor)));
+        }
+        let next_cursor = next_cursor.min(through).max(after);
+        let events = events.into_iter().filter(|e| e.sequence <= through && filter.matches(e)).collect();
         Ok(EventPage { events, next_cursor, frontier })
     }
 

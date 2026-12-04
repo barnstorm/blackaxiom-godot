@@ -130,9 +130,9 @@ impl Provider for WorldSlot {
     fn query_at(&self, frontier: Option<&nexus::Frontier>, query: &Value, observer: &Observer) -> Result<nexus::provider::ProjectionPage> {
         world_as!(&self.kind, w => Provider::query_at(w, frontier, query, observer))
     }
-    fn read_events(&self, after: nexus::Cursor, limit: usize, observer: &Observer) -> Result<nexus::provider::EventPage> {
+    fn read_events(&self, scope: &str, after: nexus::Cursor, through: Option<nexus::Cursor>, filter: &nexus::EventFilter, observer: &Observer, limit: usize) -> Result<nexus::provider::EventPage> {
         let after = self.resume.get().map_or(after, |r| r.max(after));
-        world_as!(&self.kind, w => Provider::read_events(w, after, limit, observer))
+        world_as!(&self.kind, w => Provider::read_events(w, scope, after, through, filter, observer, limit))
     }
     fn validate(&self, intent: &nexus::Intent) -> Result<nexus::provider::ValidationResult> {
         world_as!(&self.kind, w => Provider::validate(w, intent))
@@ -329,7 +329,7 @@ impl Agency {
                 action_type: animus::vocabulary::message::AGENT_CREATE.into(),
                 schema_version: 1,
                 effective_tick: None,
-                expected_revision: None,
+                expected_revisions: Default::default(),
                 execution_epoch: None,
                 parameters: Value::map([("agent_id", agent_id.as_str().into()), ("archetype", archetype.as_str().into())]),
             };
@@ -888,7 +888,7 @@ impl Session {
             action_type: ty.to_string(),
             schema_version: 1,
             effective_tick: command.get("effective_tick").and_then(Value::as_int),
-            expected_revision: None,
+            expected_revisions: Default::default(),
             execution_epoch: None,
             parameters: command.get("params").or_else(|| command.get("parameters")).cloned().unwrap_or_else(|| Value::Map(Default::default())),
         };
@@ -921,7 +921,13 @@ impl Session {
     /// plans, dispatches, refusals) or `narrative`. A host reads a slot's journal to show or explain it; nothing is
     /// resumed for the host's own reads.
     pub fn provider_events(&self, target: &str, after: nexus::Cursor, limit: usize) -> Result<Value> {
-        let page = self.provider(target)?.read_events(after, limit, &self.observer)?;
+        let scope = match target {
+            "world" => nexus::journal::WORLD,
+            "agency" => nexus::journal::DECISION,
+            "narrative" => nexus::journal::NARRATIVE,
+            _ => nexus::journal::WORLD,
+        };
+        let page = self.provider(target)?.read_events(scope, after, None, &nexus::EventFilter::any(), &self.observer, limit)?;
         Ok(Value::map([
             ("events", Value::List(page.events.iter().map(nexus::Event::to_value).collect())),
             ("next_cursor", (page.next_cursor as i64).into()),
