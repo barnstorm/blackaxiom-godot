@@ -395,8 +395,11 @@ impl DecisionCollector for Agency {
     /// goes to the world as that command, its parameters the definition's mapping filled with the intent's parameters
     /// and the actor's world entity, under that entity as `actor_ref` (what link's template did). A mapping that names
     /// a parameter the intent lacks refuses the intent (link's rule): a FAILED / INVALID_SCHEMA receipt is its
-    /// outcome, applied to the agency after the tick, and nothing goes to the world. A claimed actor's intent is held
-    /// for the host instead, with the mapping filled beside the actor's own parameters.
+    /// outcome, applied to the agency after the tick, and nothing goes to the world. A claimed actor's action is held
+    /// for the host instead, with the mapping filled beside the actor's own parameters. The kernel's own requests to
+    /// the world on the actor's behalf (its beliefs, goals, memberships and relationships: world commands, not one of
+    /// the package's actions) go to the world whoever carries the actor out: execution authority is over an actor's
+    /// actions, not over the writes the state's owner takes from agency (AUTH-004; addendum A3).
     fn collect_decisions(&mut self, tx_id: &str, tick: Tick, world: &dyn Provider, observer: &Observer, budget: usize) -> Result<Vec<nexus::Intent>> {
         let intents = animus::AnimusKernel::collect_decisions(&mut self.kernel, tx_id, tick, world, observer, budget)?;
         let mut to_world = Vec::new();
@@ -433,12 +436,13 @@ impl DecisionCollector for Agency {
                     }
                 }
             }
+            let is_action = self.kernel.actions.iter().any(|a| a.id == actor_action);
             match self.claimed.get(&actor) {
-                Some(executor) => {
+                Some(executor) if is_action => {
                     let v = Self::host_intent_value(&i, &actor, &actor_action, performs, &params, &entity, executor);
                     self.host_intents.insert(i.operation_id.clone(), v);
                 }
-                None => to_world.push(i),
+                _ => to_world.push(i),
             }
         }
         self.last_intents = to_world.clone();
@@ -1418,6 +1422,17 @@ impl Session {
             // so the narrative is a component like the others; a build or a domain without it is named in `unsaved`.
             put("narrative", self.component("narrative", n, 0));
         }
+        // The composition's own record (NEXUS §18), as `Composition::checkpoint` writes it: the world cursor, the narrative
+        // requests outstanding at the world with their operation ids, the receipts owed, the transaction counter, the
+        // coordinator's record and the authority map. Keyed by the session id, beside the engines' components: without it a
+        // restored session loses what the composition owed, and the narrative's first epoch after a load runs short.
+        match ComponentCheckpoint::from_value(&self.composition.checkpoint()) {
+            Ok(c) => {
+                components.push(c.instance_id.clone());
+                cp.add_component(c);
+            }
+            Err(e) => unsaved.push(Value::map([("slot", "coordinator".into()), ("reason", e.code.as_str().into()), ("message", e.message.as_str().into())])),
+        }
         Ok(Value::map([
             ("format", SAVE_FORMAT.into()),
             ("version", 1.into()),
@@ -1488,6 +1503,13 @@ impl Session {
         }
 
         for (id, c) in &cp.components {
+            // The composition's own record, restored into the fresh composition, which has not stepped (NEXUS §18: a
+            // component is never restored into a live one). Its instance id is the session id; no engine shares it.
+            if c.instance_id == s.session_id {
+                s.composition.restore(&c.to_value())?;
+                restored.push("coordinator".into());
+                continue;
+            }
             // The export this session opened must be the one the component was saved from.
             if let Some(h) = s.content_hashes.get(id) {
                 if !c.content_hash.is_empty() && h != &c.content_hash {
@@ -1540,7 +1562,9 @@ impl Session {
             return Err(NexusError::new(ErrorCode::MissingCapability, format!("INCOMPLETE_SAVE: the save kept no checkpoint for {} and this session has it; pass restart_unsaved to let it restart from the export", restarted.join(", "))));
         }
 
-        // The session's own record, beside the slots.
+        // The session's own record, beside the slots. Since the composition's component is in the save, the composition's
+        // cursor and outstanding requests are its own; these are the fallback for a save made before it, and the session's
+        // list of narrative requests it answers itself.
         s.world_cursor = block.get("cursor").and_then(Value::as_int).unwrap_or(0).max(0) as u64;
         s.outstanding = block.get("outstanding_requests").and_then(Value::as_list).map(|l| l.to_vec()).unwrap_or_default();
         s.next_op = 0;
@@ -1566,8 +1590,12 @@ impl Session {
                 for actor in a.kernel.agents.keys() {
                     if !known.contains(actor) {
                         s.actors.push(actor.clone());
-                        let controller = Provider::describe(&a.kernel).instance_id;
-                        s.composition.register_decision_controller(actor, &controller)?;
+                        // A map restored from the composition's component already holds the controller (AUTH-005); one is
+                        // registered only where none is.
+                        if s.composition.ownership.owner(nexus::ownership::family::DECISIONS, Authority::Decision, Some(actor)).is_none() {
+                            let controller = Provider::describe(&a.kernel).instance_id;
+                            s.composition.register_decision_controller(actor, &controller)?;
+                        }
                     }
                 }
             }
