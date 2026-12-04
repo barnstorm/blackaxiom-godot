@@ -133,6 +133,9 @@ fn world_families() -> Vec<String> {
         .collect()
 }
 
+/// The host library takes the world slot as this: the contract with `Advance` and `Checkpoint`.
+impl blackaxiom_host::HostWorld for HostWorld {}
+
 impl Provider for HostWorld {
     fn describe(&self) -> ServiceDescriptor {
         self.descriptor.clone()
