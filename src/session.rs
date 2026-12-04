@@ -388,6 +388,25 @@ impl BlackAxiomSession {
         }
     }
 
+    /// The project's promotion declarations, as data (an Array of the project's `promotions` entries): from now on
+    /// "who becomes an actor" is answered from them in fixed order when an event of a declared type commits (the
+    /// default answer, Bill's ruling of 2026-12-04). A callback set with `set_promotion_callback` answers instead.
+    /// Returns `{event_types, rules}`.
+    #[func]
+    fn set_promotion_rules(&mut self, rules: Variant) -> Variant {
+        let s = session!(self, mut);
+        let rules = match to_value(&rules) {
+            Ok(Value::List(l)) => l,
+            Ok(Value::Null) => Vec::new(),
+            Ok(_) => return err("INVALID_SCHEMA", "rules must be an Array of the project's promotions entries"),
+            Err(m) => return err("INVALID_SCHEMA", &m),
+        };
+        match s.set_promotion_rules(&rules) {
+            Ok(v) => to_variant(&v),
+            Err(e) => nexus_err(&e),
+        }
+    }
+
     /// Removes the promotion callback: nobody becomes an actor again.
     #[func]
     fn clear_promotion_callback(&mut self) -> Variant {
