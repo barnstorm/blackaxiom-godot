@@ -19,12 +19,9 @@ fn frontier_value(f: &Frontier) -> Value {
     Value::map([("revision", f.revision.0.as_str().into()), ("cursor", (f.cursor as i64).into()), ("tick", f.tick.into())])
 }
 
-/// The engines this library was built with: the host library's features, and `settlement` for the thin layer.
+/// The engines this library was built with: the host library's features.
 fn features() -> Vec<&'static str> {
-    let mut v = blackaxiom_host::features();
-    #[cfg(feature = "settlement")]
-    v.push("settlement");
-    v
+    blackaxiom_host::features()
 }
 
 /// The host's world slot as the host library takes it: the GDScript node behind `HostWorld`.
@@ -116,7 +113,7 @@ fn open_result(s: &Session) -> Variant {
 
 #[godot_api]
 impl BlackAxiomSession {
-    /// The engines this library was built with: any of `edict`, `animus`, `omen` (and `settlement` for the thin layer).
+    /// The engines this library was built with: any of `edict`, `animus`, `omen`.
     #[func]
     fn features() -> PackedStringArray {
         features().into_iter().map(GString::from).collect()
