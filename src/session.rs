@@ -139,12 +139,14 @@ impl BlackAxiomSession {
     }
 
     /// Restores a save block (from `save`) into a session opened afresh from the export. `restart_unsaved` lets a
-    /// slot the save could not keep restart from the export; otherwise it is refused (INCOMPLETE_SAVE). Every engine
+    /// slot the save could not keep restart from the export, never the agency; otherwise it is refused
+    /// (INCOMPLETE_SAVE). Every engine
     /// present restores from its own checkpoint (EDICT, ANIMUS, OMEN).
-    /// Returns `{tick, features, slots, world_hash, export_hash, restored, restarted, unsaved, mismatched}`, or
+    /// Returns `{tick, features, slots, world_hash, export_hash, restored, restarted, unsaved, mismatched,
+    /// decision_providers_to_register, decision_authorities, claims_lapsed}` (`blackaxiom_host::Session::load`), or
     /// `{error: EXPORT_CHANGED}` when the export is not the one the save was made from. `mismatched` names a slot
-    /// whose restore gave another state hash than it saved (ANIMUS's snapshot round trip maps a running or rejected
-    /// intent to dispatched; kernel.rs restore_snapshot): the host decides what to do with it.
+    /// whose restore gave another state hash than it saved: reported, not refused, and the host decides what to do
+    /// with it.
     #[func]
     fn load(&mut self, dir: GString, world_id: GString, block: Variant, host_world: Option<Gd<Node>>, restart_unsaved: bool) -> Variant {
         let block = match to_value(&block) {
@@ -160,9 +162,11 @@ impl BlackAxiomSession {
         }
     }
 
-    /// The save block: every present slot's checkpoint (`nexus::CoordinatedCheckpoint`, encoded and checksummed), the
-    /// tick, the cursor the agency was shown up to, the open narrative requests, the host intents, the claims, the
-    /// seed, the graphs and the export's hash. `unsaved` names a slot that has no checkpoint restore (OMEN today).
+    /// The save block (`blackaxiom_host::Session::save`): every present slot's checkpoint, OMEN's included, and the
+    /// composition's own record in one `nexus::CoordinatedCheckpoint` (encoded and checksummed), with the tick, the
+    /// cursor the agency was shown up to, the schedules and wakes policy, the open narrative requests, the host
+    /// intents, the claims, the decision epochs, the seed, the graphs and the export's hash. `unsaved` names a slot
+    /// whose checkpoint could not be taken, with the reason; it is empty when every slot saved.
     #[func]
     fn save(&self) -> Variant {
         let s = session!(self);
