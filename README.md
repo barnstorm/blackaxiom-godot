@@ -14,6 +14,8 @@ cargo build
 cargo build --release
 ```
 
+A debug build takes about four times as long for each tick: play and measure with the release build.
+
 Copy the resulting shared library into `blackaxiom-game/bin/`:
 
 ```powershell
