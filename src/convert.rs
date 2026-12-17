@@ -18,8 +18,8 @@ pub fn to_value(v: &Variant) -> Result<Value, String> {
             }
             Value::Int(f as i64)
         }
-        VariantType::STRING => Value::Str(v.to::<GString>().to_string()),
-        VariantType::STRING_NAME => Value::Str(v.to::<StringName>().to_string()),
+        VariantType::STRING => v.to::<GString>().to_string().into(),
+        VariantType::STRING_NAME => v.to::<StringName>().to_string().into(),
         // AnyArray: a typed Array (a script's Array[String]) is as good an array as an untyped one.
         VariantType::ARRAY => {
             let a = v.to::<AnyArray>();
@@ -34,9 +34,9 @@ pub fn to_value(v: &Variant) -> Result<Value, String> {
                     VariantType::STRING_NAME => k.to::<StringName>().to_string(),
                     _ => return Err("dictionary keys must be strings".into()),
                 };
-                m.insert(key, to_value(&x)?);
+                m.insert(key.into(), to_value(&x)?);
             }
-            Value::Map(m)
+            Value::Map(m.into())
         }
         other => return Err(format!("a {other:?} cannot be sent to the engines")),
     })
@@ -80,7 +80,7 @@ pub fn script_result(v: &Variant, method: &str) -> Result<Value, NexusError> {
     if let Some(e) = value.get("error") {
         let code = e.get("code").and_then(Value::as_str).and_then(ErrorCode::parse).unwrap_or(ErrorCode::Internal);
         let message = match e {
-            Value::Str(s) => s.clone(),
+            Value::Str(s) => s.to_string(),
             other => other.get("message").and_then(Value::as_str).unwrap_or("the host script returned an error").to_string(),
         };
         return Err(NexusError::new(code, format!("{method}: {message}")));

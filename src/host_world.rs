@@ -190,7 +190,7 @@ impl Provider for HostWorld {
             return Err(NexusError::new(ErrorCode::StaleCursor, format!("cursor beyond the host world's head {}", frontier.cursor)));
         }
         let next_cursor = next_cursor.min(through).max(after);
-        let events = events.into_iter().filter(|e| e.sequence <= through && filter.matches(e)).collect();
+        let events = events.into_iter().filter(|e| e.sequence <= through && filter.matches(e)).map(Into::into).collect();
         Ok(EventPage { events, next_cursor, frontier })
     }
 
