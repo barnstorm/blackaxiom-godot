@@ -454,6 +454,25 @@ impl BlackAxiomSession {
         }
     }
 
+    /// The actors perceive the world's setup: who is where, and what each place offers, as far as each may see it. Call
+    /// it after `open` and before the first tick, where the project's `perceive_setup` is on; later it is refused
+    /// (`INVALID_TRANSITION`) and changes nothing. A loaded session never needs it. Returns `{ok: true}`.
+    #[func]
+    fn perceive_setup(&mut self) -> Variant {
+        let s = session!(self, mut);
+        #[cfg(feature = "animus")]
+        let done = s.perceive_setup();
+        #[cfg(not(feature = "animus"))]
+        let done: nexus::Result<()> = {
+            let _ = s;
+            Err(nexus::NexusError::new(nexus::ErrorCode::MissingCapability, "this library was built without the animus feature"))
+        };
+        match done {
+            Ok(()) => to_variant(&nexus::Value::map([("ok", true.into())])),
+            Err(e) => nexus_err(&e),
+        }
+    }
+
     #[func]
     fn tick(&self) -> i64 {
         self.session.as_ref().map_or(0, Session::tick)
