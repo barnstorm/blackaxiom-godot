@@ -4,6 +4,7 @@
 
 use godot::prelude::*;
 use nexus::{ErrorCode, NexusError, Value};
+use std::collections::HashMap;
 
 /// Godot -> NEXUS.
 pub fn to_value(v: &Variant) -> Result<Value, String> {
@@ -42,28 +43,37 @@ pub fn to_value(v: &Variant) -> Result<Value, String> {
     })
 }
 
-/// NEXUS -> Godot.
+/// NEXUS -> Godot. A step's report says the same field names and ids thousands of times: each text is made once for the
+/// call, and Godot shares it.
 pub fn to_variant(v: &Value) -> Variant {
+    variant(v, &mut HashMap::new())
+}
+
+fn variant<'a>(v: &'a Value, said: &mut HashMap<&'a str, Variant>) -> Variant {
     match v {
         Value::Null | Value::Unknown => Variant::nil(),
         Value::Bool(b) => b.to_variant(),
         Value::Int(i) => i.to_variant(),
-        Value::Str(s) => GString::from(s.as_str()).to_variant(),
+        Value::Str(s) => text(s, said),
         Value::List(l) => {
             let mut a = VarArray::new();
             for x in l {
-                a.push(&to_variant(x));
+                a.push(&variant(x, said));
             }
             a.to_variant()
         }
         Value::Map(m) => {
             let mut d = VarDictionary::new();
-            for (k, x) in m {
-                d.set(&GString::from(k.as_str()).to_variant(), &to_variant(x));
+            for (k, x) in m.iter() {
+                d.set(&text(k, said), &variant(x, said));
             }
             d.to_variant()
         }
     }
+}
+
+fn text<'a>(s: &'a str, said: &mut HashMap<&'a str, Variant>) -> Variant {
+    said.entry(s).or_insert_with(|| GString::from(s).to_variant()).clone()
 }
 
 pub fn err(code: &str, message: &str) -> Variant {
