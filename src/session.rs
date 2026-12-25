@@ -433,6 +433,15 @@ impl BlackAxiomSession {
         to_variant(&s.actors())
     }
 
+    /// The event types any loaded engine content reads. A host that delivers game events uses this at match
+    /// start to build a lookup table: an event type not in this set is skipped. Empty means unknown (deliver all).
+    #[func]
+    fn wanted_event_types(&self) -> Variant {
+        let s = session!(self);
+        let types: Vec<GString> = s.wanted_event_types().into_iter().map(|t| GString::from(t.as_str())).collect();
+        PackedStringArray::from(types.as_slice()).to_variant()
+    }
+
     /// The action definitions in the symbol file that name the world action carrying them out:
     /// `{action: {performs: world command, label, params?, placeholders?}}` (D6): the mapping and its legend as the
     /// file has them.
