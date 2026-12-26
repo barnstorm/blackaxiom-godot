@@ -5,7 +5,7 @@
 //! (AGENTS.md rule 2: no second copy); what it does is in blackaxiom-host/src/session.rs.
 
 use godot::prelude::*;
-use blackaxiom_host::{Session, DEFAULT_BUDGET};
+use blackaxiom_host::{Session, SessionLimits, DEFAULT_BUDGET};
 use nexus::{Frontier, NexusError, Value};
 
 use crate::convert::{err, nexus_err, script_result, to_value, to_variant};
@@ -216,6 +216,238 @@ impl BlackAxiomSession {
         let s = session!(self, mut);
         let target = s.tick() + 1;
         match s.step_tick(target, DEFAULT_BUDGET as usize) {
+            Ok(v) => to_variant(&v),
+            Err(e) => nexus_err(&e),
+        }
+    }
+
+    /// Every logical tick from the last one stepped up to `target`, one coordinated tick each: an Array of their
+    /// reports, in order, each as `step_tick` gives it. A game whose frame covers one tick and one whose frame covers
+    /// five get the same ticks. A target already reached gives an empty Array. A tick that fails ends the call with
+    /// its error; the reports of the ticks before it are under `reports` in the error's details.
+    #[func]
+    fn advance_to(&mut self, target: i64, budget: i64) -> Variant {
+        let s = session!(self, mut);
+        match s.advance_to(target, budget.max(1) as usize) {
+            Ok(v) => to_variant(&v),
+            Err(e) => nexus_err(&e),
+        }
+    }
+
+    /// Names the clock owner: the only caller in whose name a tick is authorized (NEXUS section 11). `step`,
+    /// `step_tick` and `advance_to` tick in its name. Returns `{clock_owner}`.
+    #[func]
+    fn set_clock_owner(&mut self, owner: GString) -> Variant {
+        let s = session!(self, mut);
+        match s.set_clock_owner(&owner.to_string()) {
+            Ok(v) => to_variant(&v),
+            Err(e) => nexus_err(&e),
+        }
+    }
+
+    /// The clock owner, or null when none was named.
+    #[func]
+    fn clock_owner(&self) -> Variant {
+        let s = session!(self);
+        s.clock_owner().map(|o| Variant::from(GString::from(o))).unwrap_or_else(Variant::nil)
+    }
+
+    /// One coordinated tick called for in `caller`'s name. Only the clock owner authorizes a tick: any other caller
+    /// is refused (`NOT_AUTHORISED`) before anything is handed to the world. `step`, `step_tick` and `advance_to`
+    /// tick in the owner's name, so a game that wants a stray stepper to fail has each caller name itself here.
+    #[func]
+    fn step_tick_as(&mut self, caller: GString, target: i64, budget: i64) -> Variant {
+        let s = session!(self, mut);
+        match s.step_tick_as(&caller.to_string(), target, budget.max(1) as usize) {
+            Ok(v) => to_variant(&v),
+            Err(e) => nexus_err(&e),
+        }
+    }
+
+    /// The commands waiting for their tick, `[{tick, command}]`, in the order they will be handed to the world.
+    #[func]
+    fn due_commands(&self) -> Variant {
+        let s = session!(self);
+        to_variant(&s.due_commands())
+    }
+
+    /// Holds a part out of the ticks: while it is held the actors are asked nothing and the world events not yet
+    /// shown to them wait; the story is asked no epoch and nothing is routed for it; the world and the other part
+    /// go on. Nothing of the part's state changes. `part` is `agency` or `narrative`. The hold is in the save.
+    #[func]
+    fn suspend_part(&mut self, part: GString) -> Variant {
+        let s = session!(self, mut);
+        match s.suspend_part(&part.to_string()) {
+            Ok(v) => to_variant(&v),
+            Err(e) => nexus_err(&e),
+        }
+    }
+
+    /// Lets a held part take part again: at the next tick it is shown every event it waited for, in order and once.
+    #[func]
+    fn resume_part(&mut self, part: GString) -> Variant {
+        let s = session!(self, mut);
+        match s.resume_part(&part.to_string()) {
+            Ok(v) => to_variant(&v),
+            Err(e) => nexus_err(&e),
+        }
+    }
+
+    /// The parts held out of the ticks: by the game, or the story by the session itself while the world's event
+    /// stream has a gap.
+    #[func]
+    fn suspended_parts(&self) -> Variant {
+        let s = session!(self);
+        to_variant(&Value::List(s.suspended_parts().iter().map(|p| p.as_str().into()).collect()))
+    }
+
+    /// The session's queue and retention limits, `{max_due_commands, max_host_commands, max_retained_outcomes}`.
+    #[func]
+    fn limits(&self) -> Variant {
+        let s = session!(self);
+        to_variant(&s.limits().to_value())
+    }
+
+    /// Sets the session's queue and retention limits, all three positive. A command over a limit is refused
+    /// (`WORK_LIMIT_REACHED`), never dropped unseen. Returns the limits.
+    #[func]
+    fn set_limits(&mut self, limits: VarDictionary) -> Variant {
+        let s = session!(self, mut);
+        match to_value(&limits.to_variant()).map_err(|m| bad(m)).and_then(|v| SessionLimits::from_value(&v)).and_then(|l| s.set_limits(l)) {
+            Ok(v) => to_variant(&v),
+            Err(e) => nexus_err(&e),
+        }
+    }
+
+    /// The coordinator's limits, `{max_in_flight, max_queue_depth}`.
+    #[func]
+    fn coordinator_limits(&self) -> Variant {
+        let s = session!(self);
+        let l = s.coordinator_limits();
+        to_variant(&Value::map([("max_in_flight", (l.max_in_flight as i64).into()), ("max_queue_depth", (l.max_queue_depth as i64).into())]))
+    }
+
+    /// Sets the coordinator's limits, both positive.
+    #[func]
+    fn set_coordinator_limits(&mut self, max_in_flight: i64, max_queue_depth: i64) -> Variant {
+        let s = session!(self, mut);
+        if max_in_flight < 0 || max_queue_depth < 0 {
+            return err("INVALID_SCHEMA", "limits must not be negative");
+        }
+        match s.set_coordinator_limits(max_in_flight as usize, max_queue_depth as usize) {
+            Ok(v) => to_variant(&v),
+            Err(e) => nexus_err(&e),
+        }
+    }
+
+    /// How much the actors perceive in one tick: one pass of that many observations, the rest carried to the next
+    /// tick, nothing dropped. Positive. Without it the actors perceive, each tick, all the world did.
+    #[func]
+    fn set_agency_queue_depth(&mut self, max_queue_depth: i64) -> Variant {
+        let s = session!(self, mut);
+        if max_queue_depth < 0 {
+            return err("INVALID_SCHEMA", "max_queue_depth must not be negative");
+        }
+        match s.set_agency_queue_depth(max_queue_depth as usize) {
+            Ok(v) => to_variant(&v),
+            Err(e) => nexus_err(&e),
+        }
+    }
+
+    /// How closely an actor is being watched, 0 to 1000: the game sets it, and the actor's fidelity policy reads it.
+    /// Returns `{actor, demand}`.
+    #[func]
+    fn set_observation_demand(&mut self, actor: GString, demand: i64) -> Variant {
+        #[cfg(feature = "animus")]
+        {
+            let s = session!(self, mut);
+            let actor = actor.to_string();
+            match s.set_observation_demand(&actor, demand) {
+                Ok(()) => to_variant(&Value::map([("actor", actor.as_str().into()), ("demand", demand.into())])),
+                Err(e) => nexus_err(&e),
+            }
+        }
+        #[cfg(not(feature = "animus"))]
+        {
+            let _ = (actor, demand);
+            err("UNSUPPORTED", "this library was built without actors")
+        }
+    }
+
+    /// The interval an optional part takes part at: every `every_n_ticks` logical ticks, counted from `offset`.
+    /// `part` is `agency` or `narrative`; the world advances with every tick and has no interval. A part that is not
+    /// due in a tick is asked nothing in it, and what it is owed waits for its next tick, handed over once. Returns
+    /// `{every_n_ticks, offset}`.
+    #[func]
+    fn set_schedule(&mut self, part: GString, every_n_ticks: i64, offset: i64) -> Variant {
+        let s = session!(self, mut);
+        if every_n_ticks < 0 {
+            return err("INVALID_SCHEMA", "every_n_ticks must not be negative");
+        }
+        match s.set_schedule(&part.to_string(), every_n_ticks as u64, offset) {
+            Ok(v) => to_variant(&v),
+            Err(e) => nexus_err(&e),
+        }
+    }
+
+    /// The configured intervals, `{part: {every_n_ticks, offset}}`. A part not named takes part in every tick.
+    #[func]
+    fn schedules(&self) -> Variant {
+        let s = session!(self);
+        to_variant(&s.schedules())
+    }
+
+    /// The wake policy of a part: the types of committed world event that call for it ahead of its interval. When
+    /// the world commits one, the part takes part in the next tick, and that tick's report names the event under
+    /// `ran.<part>.woken_by`. An empty Array removes the policy. Returns the whole policy, `{part: [event types]}`.
+    #[func]
+    fn set_wake_policy(&mut self, part: GString, event_types: Variant) -> Variant {
+        let s = session!(self, mut);
+        let types: Vec<String> = match to_value(&event_types) {
+            Ok(Value::List(l)) => {
+                let mut types = Vec::with_capacity(l.len());
+                for t in l.iter() {
+                    match t.as_str() {
+                        Some(t) => types.push(t.to_string()),
+                        None => return err("INVALID_SCHEMA", "event_types must be an Array of String"),
+                    }
+                }
+                types
+            }
+            Ok(_) => return err("INVALID_SCHEMA", "event_types must be an Array of String"),
+            Err(m) => return err("INVALID_SCHEMA", &m),
+        };
+        match s.set_wake_policy(&part.to_string(), &types) {
+            Ok(v) => to_variant(&v),
+            Err(e) => nexus_err(&e),
+        }
+    }
+
+    /// The wake policy, `{part: [event types]}`.
+    #[func]
+    fn wake_policy(&self) -> Variant {
+        let s = session!(self);
+        to_variant(&s.wake_policy())
+    }
+
+    /// The game's own wake: `part` takes part in the next tick whatever its interval, and that tick's report names
+    /// `reason` under `ran.<part>.woken_by`. Returns `{part, reason}`.
+    #[func]
+    fn wake(&mut self, part: GString, reason: GString) -> Variant {
+        let s = session!(self, mut);
+        match s.wake(&part.to_string(), &reason.to_string()) {
+            Ok(v) => to_variant(&v),
+            Err(e) => nexus_err(&e),
+        }
+    }
+
+    /// A host command due at a logical tick, as `submit` takes one: kept by the session and handed to the world when
+    /// the clock authorizes `tick`, so it takes effect in that tick however many ticks a frame covers. Its receipt
+    /// is in that tick's report, under `host_receipts`. A tick already stepped is refused.
+    #[func]
+    fn submit_at(&mut self, tick: i64, command: VarDictionary) -> Variant {
+        let s = session!(self, mut);
+        match to_value(&command.to_variant()).map_err(|m| bad(m)).and_then(|c| s.submit_at(tick, &c)) {
             Ok(v) => to_variant(&v),
             Err(e) => nexus_err(&e),
         }
