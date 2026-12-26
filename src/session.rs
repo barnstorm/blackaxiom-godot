@@ -5,7 +5,7 @@
 //! (AGENTS.md rule 2: no second copy); what it does is in blackaxiom-host/src/session.rs.
 
 use godot::prelude::*;
-use blackaxiom_host::{Session, DEFAULT_BUDGET};
+use blackaxiom_host::{Session, SessionLimits, DEFAULT_BUDGET};
 use nexus::{Frontier, NexusError, Value};
 
 use crate::convert::{err, nexus_err, script_result, to_value, to_variant};
@@ -242,6 +242,135 @@ impl BlackAxiomSession {
         match s.set_clock_owner(&owner.to_string()) {
             Ok(v) => to_variant(&v),
             Err(e) => nexus_err(&e),
+        }
+    }
+
+    /// The clock owner, or null when none was named.
+    #[func]
+    fn clock_owner(&self) -> Variant {
+        let s = session!(self);
+        s.clock_owner().map(|o| Variant::from(GString::from(o))).unwrap_or_else(Variant::nil)
+    }
+
+    /// One coordinated tick called for in `caller`'s name. Only the clock owner authorizes a tick: any other caller
+    /// is refused (`NOT_AUTHORISED`) before anything is handed to the world. `step`, `step_tick` and `advance_to`
+    /// tick in the owner's name, so a game that wants a stray stepper to fail has each caller name itself here.
+    #[func]
+    fn step_tick_as(&mut self, caller: GString, target: i64, budget: i64) -> Variant {
+        let s = session!(self, mut);
+        match s.step_tick_as(&caller.to_string(), target, budget.max(1) as usize) {
+            Ok(v) => to_variant(&v),
+            Err(e) => nexus_err(&e),
+        }
+    }
+
+    /// The commands waiting for their tick, `[{tick, command}]`, in the order they will be handed to the world.
+    #[func]
+    fn due_commands(&self) -> Variant {
+        let s = session!(self);
+        to_variant(&s.due_commands())
+    }
+
+    /// Holds a part out of the ticks: while it is held the actors are asked nothing and the world events not yet
+    /// shown to them wait; the story is asked no epoch and nothing is routed for it; the world and the other part
+    /// go on. Nothing of the part's state changes. `part` is `agency` or `narrative`. The hold is in the save.
+    #[func]
+    fn suspend_part(&mut self, part: GString) -> Variant {
+        let s = session!(self, mut);
+        match s.suspend_part(&part.to_string()) {
+            Ok(v) => to_variant(&v),
+            Err(e) => nexus_err(&e),
+        }
+    }
+
+    /// Lets a held part take part again: at the next tick it is shown every event it waited for, in order and once.
+    #[func]
+    fn resume_part(&mut self, part: GString) -> Variant {
+        let s = session!(self, mut);
+        match s.resume_part(&part.to_string()) {
+            Ok(v) => to_variant(&v),
+            Err(e) => nexus_err(&e),
+        }
+    }
+
+    /// The parts held out of the ticks: by the game, or the story by the session itself while the world's event
+    /// stream has a gap.
+    #[func]
+    fn suspended_parts(&self) -> Variant {
+        let s = session!(self);
+        to_variant(&Value::List(s.suspended_parts().iter().map(|p| p.as_str().into()).collect()))
+    }
+
+    /// The session's queue and retention limits, `{max_due_commands, max_host_commands, max_retained_outcomes}`.
+    #[func]
+    fn limits(&self) -> Variant {
+        let s = session!(self);
+        to_variant(&s.limits().to_value())
+    }
+
+    /// Sets the session's queue and retention limits, all three positive. A command over a limit is refused
+    /// (`WORK_LIMIT_REACHED`), never dropped unseen. Returns the limits.
+    #[func]
+    fn set_limits(&mut self, limits: VarDictionary) -> Variant {
+        let s = session!(self, mut);
+        match to_value(&limits.to_variant()).map_err(|m| bad(m)).and_then(|v| SessionLimits::from_value(&v)).and_then(|l| s.set_limits(l)) {
+            Ok(v) => to_variant(&v),
+            Err(e) => nexus_err(&e),
+        }
+    }
+
+    /// The coordinator's limits, `{max_in_flight, max_queue_depth}`.
+    #[func]
+    fn coordinator_limits(&self) -> Variant {
+        let s = session!(self);
+        let l = s.coordinator_limits();
+        to_variant(&Value::map([("max_in_flight", (l.max_in_flight as i64).into()), ("max_queue_depth", (l.max_queue_depth as i64).into())]))
+    }
+
+    /// Sets the coordinator's limits, both positive.
+    #[func]
+    fn set_coordinator_limits(&mut self, max_in_flight: i64, max_queue_depth: i64) -> Variant {
+        let s = session!(self, mut);
+        if max_in_flight < 0 || max_queue_depth < 0 {
+            return err("INVALID_SCHEMA", "limits must not be negative");
+        }
+        match s.set_coordinator_limits(max_in_flight as usize, max_queue_depth as usize) {
+            Ok(v) => to_variant(&v),
+            Err(e) => nexus_err(&e),
+        }
+    }
+
+    /// How much the actors perceive in one tick: one pass of that many observations, the rest carried to the next
+    /// tick, nothing dropped. Positive. Without it the actors perceive, each tick, all the world did.
+    #[func]
+    fn set_agency_queue_depth(&mut self, max_queue_depth: i64) -> Variant {
+        let s = session!(self, mut);
+        if max_queue_depth < 0 {
+            return err("INVALID_SCHEMA", "max_queue_depth must not be negative");
+        }
+        match s.set_agency_queue_depth(max_queue_depth as usize) {
+            Ok(v) => to_variant(&v),
+            Err(e) => nexus_err(&e),
+        }
+    }
+
+    /// How closely an actor is being watched, 0 to 1000: the game sets it, and the actor's fidelity policy reads it.
+    /// Returns `{actor, demand}`.
+    #[func]
+    fn set_observation_demand(&mut self, actor: GString, demand: i64) -> Variant {
+        #[cfg(feature = "animus")]
+        {
+            let s = session!(self, mut);
+            let actor = actor.to_string();
+            match s.set_observation_demand(&actor, demand) {
+                Ok(()) => to_variant(&Value::map([("actor", actor.as_str().into()), ("demand", demand.into())])),
+                Err(e) => nexus_err(&e),
+            }
+        }
+        #[cfg(not(feature = "animus"))]
+        {
+            let _ = (actor, demand);
+            err("UNSUPPORTED", "this library was built without actors")
         }
     }
 
