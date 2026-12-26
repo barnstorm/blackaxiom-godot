@@ -221,6 +221,109 @@ impl BlackAxiomSession {
         }
     }
 
+    /// Every logical tick from the last one stepped up to `target`, one coordinated tick each: an Array of their
+    /// reports, in order, each as `step_tick` gives it. A game whose frame covers one tick and one whose frame covers
+    /// five get the same ticks. A target already reached gives an empty Array. A tick that fails ends the call with
+    /// its error; the reports of the ticks before it are under `reports` in the error's details.
+    #[func]
+    fn advance_to(&mut self, target: i64, budget: i64) -> Variant {
+        let s = session!(self, mut);
+        match s.advance_to(target, budget.max(1) as usize) {
+            Ok(v) => to_variant(&v),
+            Err(e) => nexus_err(&e),
+        }
+    }
+
+    /// Names the clock owner: the only caller in whose name a tick is authorized (NEXUS section 11). `step`,
+    /// `step_tick` and `advance_to` tick in its name. Returns `{clock_owner}`.
+    #[func]
+    fn set_clock_owner(&mut self, owner: GString) -> Variant {
+        let s = session!(self, mut);
+        match s.set_clock_owner(&owner.to_string()) {
+            Ok(v) => to_variant(&v),
+            Err(e) => nexus_err(&e),
+        }
+    }
+
+    /// The interval an optional part takes part at: every `every_n_ticks` logical ticks, counted from `offset`.
+    /// `part` is `agency` or `narrative`; the world advances with every tick and has no interval. A part that is not
+    /// due in a tick is asked nothing in it, and what it is owed waits for its next tick, handed over once. Returns
+    /// `{every_n_ticks, offset}`.
+    #[func]
+    fn set_schedule(&mut self, part: GString, every_n_ticks: i64, offset: i64) -> Variant {
+        let s = session!(self, mut);
+        if every_n_ticks < 0 {
+            return err("INVALID_SCHEMA", "every_n_ticks must not be negative");
+        }
+        match s.set_schedule(&part.to_string(), every_n_ticks as u64, offset) {
+            Ok(v) => to_variant(&v),
+            Err(e) => nexus_err(&e),
+        }
+    }
+
+    /// The configured intervals, `{part: {every_n_ticks, offset}}`. A part not named takes part in every tick.
+    #[func]
+    fn schedules(&self) -> Variant {
+        let s = session!(self);
+        to_variant(&s.schedules())
+    }
+
+    /// The wake policy of a part: the types of committed world event that call for it ahead of its interval. When
+    /// the world commits one, the part takes part in the next tick, and that tick's report names the event under
+    /// `ran.<part>.woken_by`. An empty Array removes the policy. Returns the whole policy, `{part: [event types]}`.
+    #[func]
+    fn set_wake_policy(&mut self, part: GString, event_types: Variant) -> Variant {
+        let s = session!(self, mut);
+        let types: Vec<String> = match to_value(&event_types) {
+            Ok(Value::List(l)) => {
+                let mut types = Vec::with_capacity(l.len());
+                for t in l.iter() {
+                    match t.as_str() {
+                        Some(t) => types.push(t.to_string()),
+                        None => return err("INVALID_SCHEMA", "event_types must be an Array of String"),
+                    }
+                }
+                types
+            }
+            Ok(_) => return err("INVALID_SCHEMA", "event_types must be an Array of String"),
+            Err(m) => return err("INVALID_SCHEMA", &m),
+        };
+        match s.set_wake_policy(&part.to_string(), &types) {
+            Ok(v) => to_variant(&v),
+            Err(e) => nexus_err(&e),
+        }
+    }
+
+    /// The wake policy, `{part: [event types]}`.
+    #[func]
+    fn wake_policy(&self) -> Variant {
+        let s = session!(self);
+        to_variant(&s.wake_policy())
+    }
+
+    /// The game's own wake: `part` takes part in the next tick whatever its interval, and that tick's report names
+    /// `reason` under `ran.<part>.woken_by`. Returns `{part, reason}`.
+    #[func]
+    fn wake(&mut self, part: GString, reason: GString) -> Variant {
+        let s = session!(self, mut);
+        match s.wake(&part.to_string(), &reason.to_string()) {
+            Ok(v) => to_variant(&v),
+            Err(e) => nexus_err(&e),
+        }
+    }
+
+    /// A host command due at a logical tick, as `submit` takes one: kept by the session and handed to the world when
+    /// the clock authorizes `tick`, so it takes effect in that tick however many ticks a frame covers. Its receipt
+    /// is in that tick's report, under `host_receipts`. A tick already stepped is refused.
+    #[func]
+    fn submit_at(&mut self, tick: i64, command: VarDictionary) -> Variant {
+        let s = session!(self, mut);
+        match to_value(&command.to_variant()).map_err(|m| bad(m)).and_then(|c| s.submit_at(tick, &c)) {
+            Ok(v) => to_variant(&v),
+            Err(e) => nexus_err(&e),
+        }
+    }
+
     /// A host command to the world as a NEXUS intent: `{id?, type, params, actor?, effective_tick?}`. Returns its receipt.
     #[func]
     fn submit(&mut self, command: VarDictionary) -> Variant {
