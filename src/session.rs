@@ -15,6 +15,16 @@ fn bad(message: impl Into<String>) -> NexusError {
     NexusError::new(nexus::ErrorCode::InvalidSchema, message)
 }
 
+/// The work budget of one tick as the host takes it. A game that names none (0, or less) gets the session's
+/// default, as `step` does: a budget of one would show a part one event a tick and leave the rest waiting.
+fn budget_of(budget: i64) -> usize {
+    if budget < 1 {
+        DEFAULT_BUDGET as usize
+    } else {
+        budget as usize
+    }
+}
+
 fn frontier_value(f: &Frontier) -> Value {
     Value::map([("revision", f.revision.0.as_str().into()), ("cursor", (f.cursor as i64).into()), ("tick", f.tick.into())])
 }
@@ -201,16 +211,19 @@ impl BlackAxiomSession {
     /// routed_requests, host_intents, promoted}`: `submitted` is what the world took at B3 (each intent as routed:
     /// the world command, its mapping filled, the actor's world entity as actor_ref), `refused` what the session kept
     /// back at B2 because the mapping named a parameter the intent lacks (FAILED / INVALID_SCHEMA to the agency).
+    /// `budget` is how much one tick may do: how many events a part is shown, how much the world and the actors work.
+    /// What is over waits for a later tick. A budget below 1 is "none named" and means the session's default, the one
+    /// `step` uses.
     #[func]
     fn step_tick(&mut self, target: i64, budget: i64) -> Variant {
         let s = session!(self, mut);
-        match s.step_tick(target, budget.max(1) as usize) {
+        match s.step_tick(target, budget_of(budget)) {
             Ok(v) => to_variant(&v),
             Err(e) => nexus_err(&e),
         }
     }
 
-    /// As `step_tick`, to the next tick.
+    /// As `step_tick`, to the next tick, with the session's default budget.
     #[func]
     fn step(&mut self) -> Variant {
         let s = session!(self, mut);
@@ -228,7 +241,7 @@ impl BlackAxiomSession {
     #[func]
     fn advance_to(&mut self, target: i64, budget: i64) -> Variant {
         let s = session!(self, mut);
-        match s.advance_to(target, budget.max(1) as usize) {
+        match s.advance_to(target, budget_of(budget)) {
             Ok(v) => to_variant(&v),
             Err(e) => nexus_err(&e),
         }
@@ -258,7 +271,7 @@ impl BlackAxiomSession {
     #[func]
     fn step_tick_as(&mut self, caller: GString, target: i64, budget: i64) -> Variant {
         let s = session!(self, mut);
-        match s.step_tick_as(&caller.to_string(), target, budget.max(1) as usize) {
+        match s.step_tick_as(&caller.to_string(), target, budget_of(budget)) {
             Ok(v) => to_variant(&v),
             Err(e) => nexus_err(&e),
         }
