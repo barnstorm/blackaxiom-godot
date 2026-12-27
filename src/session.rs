@@ -172,6 +172,22 @@ impl BlackAxiomSession {
         }
     }
 
+    /// Verify the archived export and compatibility before replacing the current session.
+    #[func]
+    fn load_migrated(&mut self, dir: GString, world_id: GString, block: Variant, host_world: Option<Gd<Node>>, migration: Variant) -> Variant {
+        let result = to_value(&block).map_err(bad).and_then(|save| {
+            let policy = to_value(&migration).map_err(bad)?;
+            Session::load_migrated(&dir.to_string(), &world_id.to_string(), &save, host_world_of(host_world)?, false, &policy)
+        });
+        match result {
+            Ok((s, report)) => {
+                self.session = Some(s);
+                to_variant(&report)
+            }
+            Err(e) => host_err(&e),
+        }
+    }
+
     /// The save block (`blackaxiom_host::Session::save`): every present slot's checkpoint, OMEN's included, and the
     /// composition's own record in one `nexus::CoordinatedCheckpoint` (encoded and checksummed), with the tick, the
     /// cursor the agency was shown up to, the schedules and wakes policy, the open narrative requests, the host
@@ -551,6 +567,82 @@ impl BlackAxiomSession {
     fn report_outcome(&mut self, id: GString, ok: bool, code: GString) -> Variant {
         let s = session!(self, mut);
         match s.report_outcome(&id.to_string(), ok, &code.to_string()) {
+            Ok(v) => to_variant(&v),
+            Err(e) => nexus_err(&e),
+        }
+    }
+
+    /// Confirm progress under the lease that issued the work.
+    #[func]
+    fn report_progress_as(&mut self, id: GString, executor: GString, epoch: i64, progress: i64) -> Variant {
+        let s = session!(self, mut);
+        let Ok(epoch) = u64::try_from(epoch) else { return nexus_err(&bad("negative execution epoch")); };
+        match s.report_progress_as(&id.to_string(), &executor.to_string(), epoch, progress) {
+            Ok(v) => to_variant(&v),
+            Err(e) => nexus_err(&e),
+        }
+    }
+
+    #[func]
+    fn report_outcome_measured(&mut self, id: GString, ok: bool, code: GString, measures: Variant) -> Variant {
+        let s = session!(self, mut);
+        match to_value(&measures).map_err(bad).and_then(|v| s.report_outcome_measured(&id.to_string(), ok, &code.to_string(), v)) {
+            Ok(v) => to_variant(&v),
+            Err(e) => nexus_err(&e),
+        }
+    }
+
+    #[func]
+    fn report_outcome_as(&mut self, id: GString, executor: GString, epoch: i64, ok: bool, code: GString, measures: Variant) -> Variant {
+        let s = session!(self, mut);
+        let Ok(epoch) = u64::try_from(epoch) else { return nexus_err(&bad("negative execution epoch")); };
+        match to_value(&measures).map_err(bad).and_then(|v| s.report_outcome_as(&id.to_string(), &executor.to_string(), epoch, ok, &code.to_string(), v)) {
+            Ok(v) => to_variant(&v),
+            Err(e) => nexus_err(&e),
+        }
+    }
+
+    #[func]
+    fn telemetry(&self) -> Variant {
+        to_variant(&session!(self).telemetry())
+    }
+
+    #[func]
+    fn actor_backlog(&self) -> Variant {
+        match session!(self).actor_backlog() {
+            Ok(v) => to_variant(&v),
+            Err(e) => nexus_err(&e),
+        }
+    }
+
+    #[func]
+    fn retention_policy(&self) -> Variant {
+        to_variant(&session!(self).retention_policy())
+    }
+
+    #[func]
+    fn set_retention_policy(&mut self, changes: Variant) -> Variant {
+        let s = session!(self, mut);
+        let changes = match to_value(&changes) {
+            Ok(v) => v,
+            Err(m) => return err("INVALID_SCHEMA", &m),
+        };
+        match s.set_retention_policy(&changes) {
+            Ok(v) => to_variant(&v),
+            Err(e) => nexus_err(&e),
+        }
+    }
+
+    /// Each window is a tick count or null for unlimited history.
+    #[func]
+    fn set_history_retention(&mut self, world_ticks: Variant, agency_ticks: Variant) -> Variant {
+        let s = session!(self, mut);
+        let window = |v: &Variant| match to_value(v) {
+            Ok(Value::Null) => Ok(None),
+            Ok(Value::Int(n)) if n >= 0 => Ok(Some(n as u64)),
+            _ => Err(bad("retention requires null or a nonnegative integer")),
+        };
+        match window(&world_ticks).and_then(|w| s.set_history_retention(w, window(&agency_ticks)?)) {
             Ok(v) => to_variant(&v),
             Err(e) => nexus_err(&e),
         }

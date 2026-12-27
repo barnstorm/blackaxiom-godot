@@ -14,7 +14,9 @@ default = ["edict", "animus", "omen"]
 edict = ["dep:blackaxiom-edict", "blackaxiom-host/edict"]
 animus = ["dep:blackaxiom-animus", "blackaxiom-host/animus"]
 omen = ["dep:blackaxiom-omen", "blackaxiom-host/omen"]
+oracle = ["dep:blackaxiom-oracle", "blackaxiom-host/oracle"]
 [dependencies]
+blackaxiom-oracle = { path = "../blackaxiom-oracle", optional = true }
 godot = { version = "0.5.6", features = ["api-4-7"] }
 blackaxiom-nexus = { path = "../blackaxiom-nexus" }
 blackaxiom-host = { path = "../blackaxiom-host", default-features = false }

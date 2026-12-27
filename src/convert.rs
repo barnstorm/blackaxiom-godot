@@ -81,6 +81,14 @@ pub fn err(code: &str, message: &str) -> Variant {
 }
 
 pub fn nexus_err(e: &NexusError) -> Variant {
+    if e.code == ErrorCode::HistoryGap && e.details != Value::Null {
+        // Let journal readers resynchronize without parsing a diagnostic string.
+        return to_variant(&Value::map([
+            ("error", e.code.as_str().into()),
+            ("message", e.message.as_str().into()),
+            ("details", e.details.clone()),
+        ]));
+    }
     err(e.code.as_str(), &e.message)
 }
 

@@ -44,7 +44,7 @@ The engines are cargo features, each optional (ARC-007):
 |---|---|
 | `BlackAxiomSession.features()` (static) | the engines this library was built with |
 | `open(export_dir, world_id, seed, host_world, graphs)` | `{tick, features, slots}`. `host_world`: a Node whose methods fill the world slot (`HostWorld`), or null for EDICT. `graphs`: the narrative's graphs to start |
-| `step_tick(target, budget)`, `step()` | `{tick, world_frontier, submitted: [{intent, receipt}], refused: [{intent, performs, receipt, applied}], world_events, narrative_epoch, narrative_requests, routed_requests}`: `submitted` is what the world took at B3, each intent as routed; `refused` is what the session kept back at B2 because the action's mapping named a parameter the intent lacks (FAILED / INVALID_SCHEMA to the agency, nothing sent) |
+| `step_tick(target, budget)`, `step()` | For several ticks use `advance_to`. A jump is refused. `{tick, world_frontier, submitted: [{intent, receipt}], refused: [{intent, performs, receipt, applied}], world_events, narrative_epoch, narrative_requests, routed_requests}`: `submitted` is what the world took at B3, each intent as routed; `refused` is what the session kept back at B2 because the action's mapping named a parameter the intent lacks (FAILED / INVALID_SCHEMA to the agency, nothing sent) |
 | `budget` (of `step_tick`, `advance_to`, `step_tick_as`) | how much one tick may do: how many events a part is shown, how much the world and the actors work. What is over waits for a later tick. Below 1 means the session's default (1000), the one `step()` uses. A small budget is not a faster tick: the actors are shown less each tick and fall behind |
 | `advance_to(target, budget)` | every logical tick from the last one stepped up to `target`, one coordinated tick each (`Session::advance_to`): an Array of their reports, in order. A frame that covers one tick and a frame that covers five get the same ticks |
 | `set_clock_owner(owner)`, `clock_owner()`, `step_tick_as(caller, target, budget)` | names the clock owner, the only caller in whose name a tick is authorized (NEXUS §11): `{clock_owner}`. `step`, `step_tick` and `advance_to` tick in the owner's name; `step_tick_as` ticks in the caller's, and refuses any caller but the owner (`NOT_AUTHORISED`) |
@@ -67,6 +67,13 @@ The surface a game needs beyond a tick (what the Corvasse adapter's eleven calls
 |---|---|
 | `save()` | the host library's save block (`blackaxiom_host::Session::save`): every present slot's `nexus::Checkpoint` export (the world, the agency and the narrative: OMEN restores from its own checkpoint since omen 0ab967e) and the composition's own record (`Composition::checkpoint`: the world cursor, the narrative requests outstanding at the world, the receipts owed, the transaction counter, the wakes owed, the coordinator's record and the ownership map) in one `nexus::CoordinatedCheckpoint` (encoded, checksummed, content-hash locked), with `tick`, `cursor` and `reported_cursor`, `schedules`, `wake_policy`, `due_commands`, `recording`, `outstanding_requests`, `host_intents`, `claimed`, `decision_providers`, `decision_epochs`, `dispatched`, `representation_changes`, `seed`, `graphs`, `export_hash`, `content_hashes`, `components` and `unsaved` (a slot whose checkpoint could not be taken, named with the reason; empty when every slot saved) |
 | `load(dir, world_id, block, host_world, restart_unsaved)` | opens the export afresh and restores the block: `{tick, features, slots, world_hash, export_hash, restored, restarted, unsaved, mismatched, decision_providers_to_register, decision_authorities, claims_lapsed}`; `{error: EXPORT_CHANGED}` on another export, `INVALID_SCHEMA` or `INCOMPATIBLE_VERSION` on a tampered checkpoint or one of another engine version, `MISSING_CAPABILITY` for a slot this build lacks, `INCOMPLETE_SAVE` when a present slot was not saved and the host did not accept its restart (never accepted for the agency), each with nothing restored. `mismatched` names a slot whose restore gave another state hash than it saved: reported, not refused |
+| `actor_backlog()` | Deferred events and observations, oldest age in ticks, oldest due decision tick, missed decision windows and starvation risk. Absent ages are null. |
+| `set_history_retention(world_ticks, agency_ticks)` | Limit EDICT audit history and ANIMUS closed-intent history. Pass a nonnegative integer or null per slot. Zero keeps necessary causes and unread events. Receipts remain for duplicate detection. |
+| `retention_policy()`, `set_retention_policy(changes)` | Read or change journal, trace and tick limits. Changes persist across saves and replay. See [History windows](#history-windows). |
+| `load_migrated(dir, world_id, block, host_world, migration)` | Supply archived JSON for changed packages in `previous_world`, `previous_agency`, `previous_symbols` or OMEN's `previous_pack`. The host checks the old export and rejects incompatible changes. Optional `graph_replacements` maps old IDs to new IDs. Optional `node_replacements`, `role_replacements` and `obligation_replacements` map each new graph ID to an old-to-new ID map. Keep the original save and export until the migrated copy has been checked. |
+| `report_progress_as(id, executor, epoch, progress)` | Confirm progress under the current lease. Held intents use 0-1000. Activities use confirmed units. |
+| `report_outcome_as(id, executor, epoch, ok, code, measures)` | Report a measured result under the current lease. Keep the executor and epoch from the handoff. |
+| `report_outcome_measured(id, ok, code, measures)`, `telemetry()` | The original executor may report measured results before handover. Read retained telemetry separately. |
 | `report_outcome(id, ok, code)` | `{operation_id, status, code, route}`: a held intent's result to the agency through `DecisionCollector::apply_outcome` (`route: host_intent`), or a narrative request's result through the narrative's input, `core:record_task_result` (`route: narrative_request`) |
 | `host_requests()`, `host_intents()` | the narrative's open requests to the host (not the ones the composition routes to the world); the intents the host carries for its claimed actors, `[{id, actor, action, performs, params, entity, parameters, executor, state, requested_tick}]`: the world command its action definition names (`performs`) with the definition's mapping filled (`params`), the actor's world entity (`entity`) and the actor's own parameters (`parameters`) |
 | `claim(actor, executor)`, `release(actor)` | the host takes an actor and gives it back through NEXUS §13's hand-over: at the barrier the session is at, the kernel takes the actor's execution checkpoint, the old executor's lease is revoked and the new one granted at the next epoch (`{actor, executor, epoch, changed_now, receipt}`), the old epoch is fenced from here, and the execution authority over the actor moves in the ownership map; from its next decision its actions are held back from the world for the host |
@@ -94,6 +101,64 @@ implements `_decide`. The exact protocol, the build and run commands of the thre
 what they could not prove are in [`blackaxiom-game/README.md`](../blackaxiom-game/README.md).
 
 Built against the Godot 4.7 API (`compatibility_minimum = "4.7"`).
+
+## History windows
+
+```gdscript
+var policy = session.set_retention_policy({
+    "world_ticks": 16, "agency_ticks": 16,
+    "agency_events": 128, "coordinator_events": 128,
+    "max_selection_traces": 64, "max_activation_trace": 64,
+    "max_journal_events": 256
+})
+```
+
+Only supplied fields change. Pass `null` to reset a field to its default. Tick windows accept zero.
+Event and trace counts must be positive integers. ANIMUS keeps up to `agency_events` decision events
+(default 4096). NEXUS keeps `coordinator_events` entries in each coordinator and presentation journal
+(default 256) after the host finishes the step. OMEN trims selection and activation traces at epoch
+boundaries. Its `max_journal_events` must be at least two to fit a compaction summary and a recent event.
+The optional `max_concurrent_instances` refuses new starts at capacity without evicting live instances.
+OMEN keeps consumed-event records because another scope may still need the same event.
+
+Use fields for installed slots only. A host world manages its own history. Growing a window cannot
+recover discarded events. A reader behind the retained window receives `HISTORY_GAP` and must refresh
+its view before resuming from a current cursor.
+
+## Optional ORACLE calls from GDScript
+
+Enable the `oracle` Cargo feature on the extension to register `BlackAxiomOracle`.
+The default build omits it. Each call works on the supplied dictionary without opening or changing a session.
+Pass only the facts the deciding actor may know. Each call takes a positive integer work budget.
+
+```gdscript
+var oracle = BlackAxiomOracle.new()
+var result = oracle.plan({
+    "initial": {"units": 0},
+    "goal": [{"fact": "units", "at_least": 2}],
+    "actions": [{"id": "collect", "cost": 1, "effects": [{"fact": "units", "add": 1}]}]
+}, 8)
+# result.plan == ["collect", "collect"], result.cost == 2
+
+var choice = oracle.search({"depth": 1, "nodes": [
+    {"player": 0, "score": 0, "moves": {"wait": 1, "advance": 2}},
+    {"player": 1, "score": 0}, {"player": 1, "score": 3}
+]}, 8)
+# choice.best_action == "advance", choice.score == 3
+
+var placement = oracle.assign({
+    "domains": {"a": [1, 2], "b": [1, 2]},
+    "constraints": [{"op": "not_equal", "variables": ["a", "b"]}]
+}, 8)
+# placement.assignment == {"a": 1, "b": 2}
+```
+
+Check for `error` and `message` on invalid input. A `status` of `budget_exhausted` leaves the question open.
+Planning and assignment can return `proven_infeasible` when search finishes without a solution.
+
+- `plan` counts `expansions` and returns `solved` with a minimum-cost plan. Use a dictionary for exact goal equality or an array of [ORACLE conditions](../blackaxiom-oracle/schemas/goap_planning_context.md). Give each action a unique ID and a nonnegative integer cost. Cost times budget must fit a signed 64-bit integer.
+- `search` counts `nodes_visited` in alpha-beta search. Node zero is the root. Players are 0 and 1. Scores are signed 63-bit integers from the root player's perspective, including at a depth cutoff. Moves map names to zero-based indices. Omit moves for leaves. Supply a depth of 1 through 64 and up to 64 moves per node. A `solved` result covers the requested depth. A budget-limited choice is provisional.
+- `assign` counts assignment `steps` and returns `feasible` with an assignment. Supply up to 128 integer domains. Use `not_equal` or `less_than` with two variables, or `sum_at_most` with a nonempty variable list and integer `limit`.
 
 ## Known issue: the first editor import exits with a crash (Godot 4.7.2, godot-rust 0.5.6)
 

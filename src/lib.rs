@@ -1,6 +1,6 @@
 //! Godot 4.7 GDExtension host for BlackAxiom.
 //!
-//! One thing lives here:
+//! The optional oracle feature also exposes standalone decision algorithms.
 //!
 //! - `BlackAxiomSession`: a host session over `nexus::compose::Composition`. The host is an implementor of the
 //!   engines' slots through the NEXUS contract and never a consumer of an engine's internals: the engines that are
@@ -12,6 +12,8 @@
 mod convert;
 mod host_world;
 mod session;
+#[cfg(feature = "oracle")]
+mod oracle_api;
 
 
 use godot::prelude::*;
