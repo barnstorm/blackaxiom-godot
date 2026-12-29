@@ -1,6 +1,7 @@
 [package]
 name = "blackaxiom-godot"
 version = "0.1.0"
+license = "MIT"
 edition = "2021"
 description = "Godot 4.7 GDExtension host: BlackAxiomSession over the NEXUS composition, with EDICT, ANIMUS and OMEN behind cargo features and the world and choosing slots fillable from GDScript"
 
