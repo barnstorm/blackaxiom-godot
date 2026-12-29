@@ -14,6 +14,8 @@ mod host_world;
 mod session;
 #[cfg(feature = "oracle")]
 mod oracle_api;
+#[cfg(feature = "utilities")]
+mod utilities_api;
 
 
 use godot::prelude::*;

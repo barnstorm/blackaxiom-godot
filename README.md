@@ -171,3 +171,58 @@ an empty one; an extension with no classes exits cleanly. Our classes and the en
 - In CI or a fresh clone, run the import twice, or accept exit 139 from the first one only.
 - To remove: a godot-rust release that fixes shutdown after the first import on 4.7, then re-test with a fresh import.
 
+
+## Typed utilities: `BlackAxiomUtilities`
+
+A separate, optional class over ORACLE's standalone utility core. It is not `BlackAxiomOracle`, whose `assign` is the
+constraint solver and is unchanged. Build it one of two ways, and load only one of them in a project:
+
+| Build | Holds |
+|---|---|
+| `cargo build --features utilities` | the session extension plus `BlackAxiomUtilities` |
+| `cargo build` in `utilities/` | `BlackAxiomUtilities` alone: no NEXUS, host library or engine |
+
+Assignment, planning and table search are bound, each over an **experimental** path: the assignment backend is under verification, so `allow_experimental` must be true
+and each report says `experimental`. Priority greedy is feasible only, without required participants. The memory limit covers the solver's own
+memory, not the whole call. The call is synchronous and cannot be cancelled.
+
+```gdscript
+var report = BlackAxiomUtilities.new().assign_matching(
+    {"policy": "max_benefit", "left": [1, 2], "right": [10, 11], "edges": [
+        {"id": 1, "left": 1, "right": 10, "benefit": 10},
+        {"id": 2, "left": 1, "right": 11, "benefit": 9},
+        {"id": 3, "left": 2, "right": 10, "benefit": 8}]},
+    {"work": {"participant": 10000, "edge": 10000}, "memory_limit_bytes": 1048576,
+     "guarantee": "optimal", "allow_experimental": true})
+# report.status == "optimal", report.pairs == [2, 3], report.benefit == 17
+```
+
+`status` is `optimal`, `feasible`, `proven_infeasible` (with `witness`) or `stopped` (with `stop_reason`). A refused
+request returns `{error, field, message}`. Pairs are edge IDs. A report proposes a choice; your game decides whether
+to act on it.
+
+`plan_actions(problem, limits)` finds a minimum-cost action sequence in one blocking call. Facts are slot numbers:
+`initial` holds one value per slot (`null` absent, `"unknown"`, an integer, or `{"symbol": n}`), `tests` and `changes`
+are tables, each action names a run of rows in them, and `goal` is a run of `tests`. Limits are `node_expansion`,
+`planning_step`, `memory_limit_bytes` and `allow_experimental`. A report has `actions` (your action IDs) and `cost`.
+It cannot be resumed or saved: after a load, call it again.
+
+`search_minimax(table, limits)` and `search_sample(table, limits)` search a game you write out as data: `players`,
+`root` and `nodes`, each `{player, score, moves}` with `player` null at a terminal node and `score` the value to player
+0. Limits are `horizon`, `max_actions`, `transitions`, `memory_limit_bytes` and `allow_experimental`, plus `opponents`
+for minimax, or `estimate`, `rollouts` and `seed` for sampling. `status` is `complete`, `work_limit` or
+`memory_limit`. A minimax `chosen` is `[move, value]`, a sampled one is a move index, and both are null unless
+`complete`. A sampled estimate is not a minimax value.
+
+`schedule_jobs(problem, limits)` places jobs on capacity calendars: `horizon`, `resources` (`id`, `capacity` spans)
+and `jobs` (`id`, `release`, `deadline`, `duration`, `demands`, `predecessors`, `preemption`). Limits are
+`work: {entry}`, `memory_limit_bytes`, `guarantee` (`optimal` means shortest makespan), `solver` and
+`allow_experimental`. It solves jobs that may be split, each using one resource, with equal demands per resource; for
+anything else it can only prove infeasibility, and otherwise answers `unsupported`, which says nothing about
+feasibility. A call cannot be cancelled or resumed. `check_timetable(problem, timetable, limits)` recomputes a
+timetable's constraints and `schedule_overload(problem, limits)` looks only for a proof of infeasibility; their limits
+are `work: {entry}` and `memory_limit_bytes`.
+
+`check_layout`, `validate_layout` and `revalidate_layout` check a proposed placement, and `check_model`,
+`validate_values` and `revalidate_values` proposed integer values, against what you declare. They solve nothing and,
+like the core's validators, take no work or byte limit. Revalidate by passing back the report validation returned.

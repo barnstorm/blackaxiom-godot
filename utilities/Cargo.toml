@@ -1,0 +1,18 @@
+[package]
+name = "blackaxiom-godot-utilities"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "Godot 4.7 GDExtension with the typed ORACLE utilities only: no NEXUS, host library or engine"
+
+[lib]
+name = "blackaxiom_godot_utilities"
+crate-type = ["cdylib"]
+
+[dependencies]
+godot = { version = "0.5.6", features = ["api-4-7"] }
+blackaxiom-oracle-utilities-core = { path = "../../blackaxiom-oracle/crates/oracle-utilities-core", default-features = false, features = ["assignment", "planning", "search", "scheduling", "optimization", "placement"] }
+
+# Its own workspace and lockfile, so that building it resolves nothing from the session extension.
+[workspace]

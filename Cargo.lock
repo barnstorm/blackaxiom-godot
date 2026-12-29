@@ -28,6 +28,7 @@ dependencies = [
  "blackaxiom-nexus",
  "blackaxiom-omen",
  "blackaxiom-oracle",
+ "blackaxiom-oracle-utilities-core",
  "godot",
 ]
 
@@ -62,6 +63,14 @@ name = "blackaxiom-oracle"
 version = "0.1.0"
 dependencies = [
  "blackaxiom-nexus",
+ "blackaxiom-oracle-utilities-core",
+ "sha2",
+]
+
+[[package]]
+name = "blackaxiom-oracle-utilities-core"
+version = "0.1.0"
+dependencies = [
  "sha2",
 ]
 

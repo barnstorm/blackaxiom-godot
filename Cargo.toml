@@ -16,7 +16,11 @@ edict = ["dep:blackaxiom-edict", "blackaxiom-host/edict"]
 animus = ["dep:blackaxiom-animus", "blackaxiom-host/animus"]
 omen = ["dep:blackaxiom-omen", "blackaxiom-host/omen"]
 oracle = ["dep:blackaxiom-oracle", "blackaxiom-host/oracle"]
+# Typed utilities (BlackAxiomUtilities) from the standalone core: no ORACLE provider runtime and no ANIMUS.
+# `utilities/` builds the same class without NEXUS or the host library.
+utilities = ["dep:blackaxiom-oracle-utilities-core"]
 [dependencies]
+blackaxiom-oracle-utilities-core = { path = "../blackaxiom-oracle/crates/oracle-utilities-core", default-features = false, features = ["assignment", "planning", "search", "scheduling", "optimization", "placement"], optional = true }
 blackaxiom-oracle = { path = "../blackaxiom-oracle", optional = true }
 godot = { version = "0.5.6", features = ["api-4-7"] }
 blackaxiom-nexus = { path = "../blackaxiom-nexus" }
