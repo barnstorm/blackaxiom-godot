@@ -649,12 +649,19 @@ impl BlackAxiomSession {
     }
 
     /// The intents the host carries out for its claimed actors, until each has its outcome:
-    /// `[{id, actor, action, performs, params, entity, parameters, executor, state, requested_tick}]` (`params` is the
+    /// `[{id, actor, action, performs, params, entity, parameters, executor, epoch, state, requested_tick}]` (`params` is the
     /// definition's mapping filled, `parameters` the actor's own; both as the actor gave them under the actor route).
     #[func]
     fn host_intents(&self) -> Variant {
         let s = session!(self);
         to_variant(&s.host_intents())
+    }
+
+    /// World receipts for submitted, still-held intents. Match each `operation_id` to the `id` in `host_intents()`.
+    #[func]
+    fn host_intent_receipts(&self) -> Variant {
+        let s = session!(self);
+        to_variant(&s.host_intent_receipts())
     }
 
     /// The host takes an actor: from its next decision, its actions arrive in `host_intents` for `executor` and are

@@ -18,6 +18,7 @@ func _initialize():
     for fenced in [true, false]:
         var session = BlackAxiomSession.new()
         assert(session.actor_backlog().error == "NOT_OPEN")
+        assert(session.host_intent_receipts().error == "NOT_OPEN")
         var start = session.open(fixture, "needs", 1, null, []).tick
         assert(session.set_history_retention(-1, null).error == "INVALID_SCHEMA")
         assert(session.set_history_retention(2, 2).world_ticks == 2)
@@ -48,14 +49,26 @@ func _initialize():
         assert(migrated.retention_policy() == restored.retention_policy())
         assert(migrated.load_migrated(fixture, "needs", save, null, {"previous_world": {}}).has("error"))
         assert(migrated.host_intents()[0].progress == 300)
+        assert(restored.host_intent_receipts().is_empty())
         var measures = {"units": 2}
         var result
         if fenced:
+            var queued = restored.submit({"intent": id, "executor": "host:view", "epoch": epoch})
+            assert(queued.operation_id == id and queued.status == "queued")
+            var pending = BlackAxiomSession.new()
+            assert(not pending.load(fixture, "needs", restored.save(), null, false).has("error"))
+            assert(pending.host_intent_receipts() == [queued])
+            var answers = pending.step().host_receipts
+            assert(answers.size() == 1 and answers[0].operation_id == id and answers[0].status == "completed")
+            restored = BlackAxiomSession.new()
+            assert(not restored.load(fixture, "needs", pending.save(), null, false).has("error"))
+            assert(restored.host_intent_receipts() == answers)
             result = restored.report_outcome_as(id, "host:view", epoch, true, "done", measures)
         else:
             result = restored.report_outcome_measured(id, true, "done", measures)
         assert(not result.has("error"))
         assert(restored.host_intents().is_empty())
+        assert(restored.host_intent_receipts().is_empty())
         assert(restored.telemetry() is Dictionary)
     print("BLACKAXIOM_GODOT_PASS")
     quit()
